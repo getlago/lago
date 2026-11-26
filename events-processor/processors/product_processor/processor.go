@@ -2,6 +2,7 @@ package product_processor
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -17,12 +18,14 @@ import (
 type ProductProcessor struct {
 	EnrichmentService *EnrichmentService
 	ProducerService   *ProducerService
+	RefreshService    *ContractRefreshService
 }
 
-func NewProductProcessor(enrichmentService *EnrichmentService, producerService *ProducerService) *ProductProcessor {
+func NewProductProcessor(enrichmentService *EnrichmentService, producerService *ProducerService, refreshService *ContractRefreshService) *ProductProcessor {
 	return &ProductProcessor{
 		EnrichmentService: enrichmentService,
 		ProducerService:   producerService,
+		RefreshService:    refreshService,
 	}
 }
 
@@ -42,6 +45,8 @@ func (processor *ProductProcessor) NewBatch(records []*kgo.Record, maxRetryAge t
 
 // processEvent writes the enriched event, and also sends it to the in advance topic
 // when its contract bills the metric in advance. The API then picks the rate card.
+// Once the enriched event is produced, it flags the contract, so that the API
+// evaluates its alerts.
 // progress skips the steps an earlier attempt of the record already went through.
 func (processor *ProductProcessor) processEvent(ctx context.Context, event *models.ProductEvent, progress *pipeline.Progress) utils.Result[*models.ProductEnrichedEvent] {
 	enrichedEvent, produced := progress.Enriched().(*models.ProductEnrichedEvent)
@@ -71,6 +76,22 @@ func (processor *ProductProcessor) processEvent(ctx context.Context, event *mode
 			return err
 		}
 		progress.KeepEnriched(enrichedEvent)
+
+		// The API tracks the contract of the events it post processes itself. A failed
+		// flag does not fail the event, which is already produced: the next event of
+		// the contract flags it again.
+		if event.NotAPIPostProcessed() {
+			flagResult := processor.RefreshService.FlagContractRefresh(ctx, enrichedEvent)
+			if flagResult.Failure() {
+				slog.Error(
+					"Error flagging contract refresh",
+					slog.String("organization_id", enrichedEvent.OrganizationID),
+					slog.String("external_contract_id", enrichedEvent.ExternalContractID),
+					slog.String("error", flagResult.ErrorMsg()),
+				)
+				utils.CaptureError(flagResult.Error())
+			}
+		}
 		return nil
 	})
 	if err != nil {
