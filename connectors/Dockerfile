@@ -27,15 +27,10 @@
 ARG BUILD_IMAGE=ghcr.io/getlago/connectors-build:20261127-r2531@sha256:3827d63b661466f30641841417cee8abf13ecfdd91bfcfb91b66c7e0e69a41f0
 ARG RUNTIME_IMAGE=ghcr.io/getlago/connectors-base:20261124-r2333@sha256:875a69e9824e30c3d0f46c4c7b97da40e8c959705ae75b46d53be314d291fb62
 
-# go.mod pins the Redpanda Connect version (github.com/redpanda-data/connect/v4)
-# and every module it links; go.sum verifies them. Component behaviour and
-# config schema follow that version: lint the configs on every bump (README).
-# Renovate's gomod manager bumps Connect and opens a PR for each Go security
-# fix, as it does for any committed go.mod.
+# go.mod pins Redpanda Connect and its modules; Renovate bumps them. Lint the
+# configs on a Connect bump (README).
 
-# Minimum versions for modules scanners flagged on earlier images. go.mod sets
-# at or above each one; the check below fails the build if a later go.mod goes
-# below one (for example a Connect bump followed by `go mod tidy`).
+# Modules scanners flagged. The check below fails the build below these.
 ARG MIN_MODULE_VERSIONS="golang.org/x/crypto=v0.56.0 golang.org/x/net=v0.58.0 google.golang.org/grpc=v1.83.2 github.com/jackc/pgx/v5=v5.9.2"
 
 # ---------------------------------------------------------------------------
