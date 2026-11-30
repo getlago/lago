@@ -31,21 +31,25 @@ ask_yes_no() {
     done
 }
 
+# ENV_TMP is global so the EXIT trap removes it when the run stops halfway: it holds the secrets.
+ENV_TMP=""
+trap '[ -n "$ENV_TMP" ] && rm -f "$ENV_TMP"' EXIT
+
 # Sets $1 to $2 in the .env file and keeps every other line. Writes a new file next to it and
 # moves it in place only when every write passed, so a failure never empties .env. The file holds
 # secrets, so only its owner can read it.
 set_env_var() {
-    local tmp
-    if ! tmp=$(mktemp "${ENV_FILE}.XXXXXX"); then
+    if ! ENV_TMP=$(mktemp "${ENV_FILE}.XXXXXX"); then
         echo "${RED}❌ Could not create a file next to ${ENV_FILE}.${NORMAL}"
         exit 1
     fi
     # grep exits 1 when it keeps no line, which is fine, and 2 when it cannot read the file
-    if ! { { grep -v "^$1=" "$ENV_FILE"; [ $? -le 1 ] && echo "$1=$2"; } > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$ENV_FILE"; }; then
-        rm -f "$tmp"
+    if ! { { grep -v "^$1=" "$ENV_FILE"; [ $? -le 1 ] && echo "$1=$2"; } > "$ENV_TMP" && chmod 600 "$ENV_TMP" && mv "$ENV_TMP" "$ENV_FILE"; }; then
+        rm -f "$ENV_TMP"
         echo "${RED}❌ Could not write $1 to ${ENV_FILE}. The file did not change.${NORMAL}"
         exit 1
     fi
+    ENV_TMP=""
 }
 
 # Sets $1 to $2 random bytes, as hex. Stops when openssl fails, so a secret is never empty.
@@ -58,10 +62,11 @@ set_new_secret() {
     set_env_var "$1" "$value"
 }
 
-# True when $1 is in the .env file. A value set only in the shell is saved to
-# the file first, so a later `docker compose` from another shell has it too.
+# True when $1 is in the .env file, also as `export $1=` or after spaces, as compose reads it.
+# A value set only in the shell is saved to the file first, so a later `docker compose` from
+# another shell has it too.
 env_var_saved() {
-    grep -q "^$1=." "$ENV_FILE" && return 0
+    grep -qE "^[[:space:]]*(export[[:space:]]+)?$1=." "$ENV_FILE" && return 0
     [ -n "${!1}" ] || return 1
     set_env_var "$1" "${!1}"
 }
@@ -213,8 +218,7 @@ fi
 case "$selected_key" in
     "Local")
         echo "${CYAN}${BOLD}🚀 Downloading Local deployment files...${NORMAL}"
-        curl -s -o docker-compose.yml https://deploy.getlago.com/docker-compose.local.yml
-        if [ $? -eq 0 ]; then
+        if curl -sf -o docker-compose.yml https://deploy.getlago.com/docker-compose.local.yml; then
             echo "${GREEN}✅ Successfully downloaded Local deployment files${NORMAL}"
         else
             echo "${RED}❌ Failed to download Local deployment files${NORMAL}"
@@ -223,10 +227,9 @@ case "$selected_key" in
         ;;
     "Light")
         echo "${CYAN}${BOLD}🚀 Downloading Light deployment files...${NORMAL}"
-        curl -s -o docker-compose.yml https://deploy.getlago.com/docker-compose.light.yml
         # Keep an existing .env: it holds the secrets of this install
-        [ -f "$ENV_FILE" ] || curl -s -o "$ENV_FILE" https://deploy.getlago.com/.env.light.example
-        if [ $? -eq 0 ]; then
+        if curl -sf -o docker-compose.yml https://deploy.getlago.com/docker-compose.light.yml &&
+            { [ -f "$ENV_FILE" ] || curl -sf -o "$ENV_FILE" https://deploy.getlago.com/.env.light.example; }; then
             echo "${GREEN}✅ Successfully downloaded Light deployment files${NORMAL}"
         else
             echo "${RED}❌ Failed to download Light deployment files${NORMAL}"
@@ -235,10 +238,9 @@ case "$selected_key" in
         ;;
     "Production")
         echo "${CYAN}${BOLD}🚀 Downloading Production deployment files...${NORMAL}"
-        curl -s -o docker-compose.yml https://deploy.getlago.com/docker-compose.production.yml
         # Keep an existing .env: it holds the secrets of this install
-        [ -f "$ENV_FILE" ] || curl -s -o "$ENV_FILE" https://deploy.getlago.com/.env.production.example
-        if [ $? -eq 0 ]; then
+        if curl -sf -o docker-compose.yml https://deploy.getlago.com/docker-compose.production.yml &&
+            { [ -f "$ENV_FILE" ] || curl -sf -o "$ENV_FILE" https://deploy.getlago.com/.env.production.example; }; then
             echo "${GREEN}✅ Successfully downloaded Production deployment files${NORMAL}"
         else
             echo "${RED}❌ Failed to download Production deployment files${NORMAL}"

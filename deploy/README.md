@@ -32,10 +32,10 @@ done
 3. Run the following command to start the project:
 
 ```bash
-docker compose up --profile all
+docker compose --profile all up
 
 # If you want to run it in the background
-docker compose up -d --profile all
+docker compose --profile all up -d
 ```
 
 ## Docker Compose Light
@@ -75,10 +75,10 @@ done
 4. Run the following command to start the project
 
 ```bash
-docker compose up --profile all
+docker compose --profile all up
 
 # If you want to run it in the background
-docker compose up -d --profile all
+docker compose --profile all up -d
 ```
 
 ## Docker Compose Production
@@ -122,10 +122,10 @@ done
 4. Run the following command to start the project
 
 ```bash
-docker compose up --profile all
+docker compose --profile all up
 
 # If you want to run it in the background
-docker compose up -d --profile all
+docker compose --profile all up -d
 ```
 
 
@@ -144,19 +144,19 @@ This allow you to start only the service you want to use, please see the followi
 
 ```bash
 # Start all services
-docker compose up --profile all
+docker compose --profile all up
 
 # Start without PostgreSQL
-docker compose up --profile all-no-pg
+docker compose --profile all-no-pg up
 
 # Start without Redis
-docker compose up --profile all-no-redis
+docker compose --profile all-no-redis up
 
 # Start without PostgreSQL and Redis
-docker compose up --profile all-no-db
+docker compose --profile all-no-db up
 
 # Start without RSA keys generation
-docker compose up --profile all-no-keys
+docker compose --profile all-no-keys up
 
 # Start without PostgreSQL, Redis and RSA keys generation
 docker compose up
@@ -178,7 +178,7 @@ It is possible to disable the usage of the PostgreSQL database to use an externa
 2. Run the following command to start the project without PostgreSQL:
 
 ```bash
-docker compose up --profile all-no-pg
+docker compose --profile all-no-pg up
 ```
 
 ### Redis
@@ -194,7 +194,7 @@ It is possible to disable the usage of the Redis database to use an external Red
 2. Run the following command to start the project without Redis:
 
 ```bash
-docker compose up --profile all-no-redis
+docker compose --profile all-no-redis up
 ```
 
 ### RSA Keys
@@ -208,7 +208,7 @@ If you do not want to use those keys:
 - Run the following command to start the project without the RSA keys generation:
 
 ```bash
-docker compose up --profile all-no-keys
+docker compose --profile all-no-keys up
 ```
 
 *All BE Services use the same RSA key, they will exit immediately if no key is provided.*
