@@ -33,12 +33,19 @@ ARG RUNTIME_IMAGE=ghcr.io/getlago/connectors-base:20261021-r62@sha256:4096e88559
 # configs on every bump (see README).
 ARG CONNECT_VERSION=v4.115.1
 
-# Minimum versions for modules Wiz flagged on earlier images. The build
-# forces none of them: CONNECT_VERSION already selects at or above each one.
-# The check below fails the build if a later CONNECT_VERSION goes below one.
-# To force a version again, `go get` it AFTER `go mod tidy`: tidy recomputes
-# module selection and undoes an earlier bump.
-ARG MIN_MODULE_VERSIONS="golang.org/x/crypto=v0.56.0 golang.org/x/net=v0.58.0 google.golang.org/grpc=v1.83.2 github.com/jackc/pgx/v5=v5.9.2"
+# Minimum versions for modules flagged on earlier images. CONNECT_VERSION
+# selects at or above most of them; the ones it does not are forced through
+# FORCED_MODULE_VERSIONS. The check below fails the build if a later
+# CONNECT_VERSION, or a removed forced bump, goes below one.
+ARG MIN_MODULE_VERSIONS="golang.org/x/crypto=v0.56.0 golang.org/x/net=v0.58.0 google.golang.org/grpc=v1.83.2 github.com/jackc/pgx/v5=v5.9.2 github.com/go-jose/go-jose/v4=v4.1.6"
+
+# Modules bumped above what CONNECT_VERSION selects, as `module@version`.
+# Applied with `go get` AFTER `go mod tidy`: tidy recomputes module selection
+# and would undo an earlier bump. Drop an entry once CONNECT_VERSION selects
+# it on its own.
+#   go-jose/v4: linked through the gcp components (cloud.google.com/go/storage
+#   -> grpc xds); v4.115.1 selects v4.1.4, flagged HIGH, fixed in v4.1.6.
+ARG FORCED_MODULE_VERSIONS="github.com/go-jose/go-jose/v4@v4.1.6"
 
 # ---------------------------------------------------------------------------
 # Build stage — a tiny module that imports only the components we run.
@@ -47,6 +54,7 @@ FROM ${BUILD_IMAGE} AS build
 
 ARG CONNECT_VERSION
 ARG MIN_MODULE_VERSIONS
+ARG FORCED_MODULE_VERSIONS
 
 WORKDIR /src
 
@@ -58,7 +66,8 @@ COPY main.go .
 # into the repo if you want the build to run without the module proxy.
 RUN go mod init lago-connectors && \
     go get github.com/redpanda-data/connect/v4@${CONNECT_VERSION} && \
-    go mod tidy
+    go mod tidy && \
+    if [ -n "${FORCED_MODULE_VERSIONS}" ]; then go get ${FORCED_MODULE_VERSIONS}; fi
 
 # Fail the build if a flagged module resolves below its minimum, rather than
 # shipping an image that looks hardened and is not. `go list` reports the

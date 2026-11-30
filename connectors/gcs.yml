@@ -4,13 +4,24 @@
 # notification mode like aws_s3's `sqs` block. So the trigger is a Pub/Sub
 # subscription on the bucket's OBJECT_FINALIZE notifications, and the object
 # is fetched with the gcp_cloud_storage cache, keyed by the notified objectId.
+#
+# The cache reads the live object, not the notified objectGeneration: objects
+# must not be overwritten (use a unique name per upload), or an overwrite that
+# lands before processing replaces the first version.
+#
+# Errors: a file that fails anywhere (too large, download, gzip, JSON, an
+# event that does not map) is nacked as a whole, never sent to the events
+# topic. Pub/Sub redelivers it following the subscription's retry policy and,
+# after --max-delivery-attempts, moves the notification to the subscription's
+# dead letter topic. Events of a file that were already delivered are sent
+# again on each attempt; transaction_id deduplicates them.
 input:
   label: gcs_lago_ingestor
   gcp_pubsub:
     project: "${GCP_PROJECT_ID}"
     subscription: "${GCS_PUBSUB_SUBSCRIPTION}"
     credentials_json: "${GCP_CREDENTIALS_JSON:}"
-    max_outstanding_messages: ${GCS_MAX_OUTSTANDING_FILES:10}
+    max_outstanding_messages: ${GCS_MAX_OUTSTANDING_FILES:2}
 
 pipeline:
   processors:
@@ -21,22 +32,26 @@ pipeline:
                   !meta("objectId").has_prefix("${GCS_PREFIX:}") {
           deleted()
         }
-    # Replace the notification body with the object's content.
-    - cache:
-        resource: gcs_bucket
-        operator: get
-        key: '${! meta("objectId") }'
-    # One message per event from here on; the Pub/Sub message is acked once
-    # every event of the file is delivered.
-    - resource: gcs_object_to_events
-    - resource: lago_event_mapping
+    # try: a message that fails a step skips the steps after it, so a file
+    # above the size limit is never downloaded.
+    - try:
+        - resource: gcs_check_object_size
+        # Replace the notification body with the object's content.
+        - cache:
+            resource: gcs_bucket
+            operator: get
+            key: '${! meta("objectId") }'
+        # One message per event from here on; the Pub/Sub message is acked
+        # once every event of the file is delivered.
+        - resource: gcs_object_to_events
+        - resource: lago_event_mapping
 
 output:
   switch:
     cases:
-      - check: errored() && env("GCS_DLQ_TOPIC").type() == "string"
+      - check: errored()
         output:
-          resource: lago_gcs_ingestor_dlq
+          reject: 'gcs object ${! meta("objectId") }: ${! error() }'
       - output:
           resource: lago_redpanda_events_raw
 
@@ -47,6 +62,20 @@ cache_resources:
       credentials_json: "${GCP_CREDENTIALS_JSON:}"
 
 processor_resources:
+  # The file is read and decompressed whole, so its size is checked first:
+  # from the notification body (bucket notifications must use
+  # --payload-format=json), then from the gzip trailer before decompressing.
+  - label: gcs_check_object_size
+    mapping: |
+      let size = this.size.number().catch(-1).int64()
+      root = if $size < 0 {
+        throw("notification has no object size: create the bucket notification with --payload-format=json")
+      } else if $size > ${GCS_MAX_FILE_BYTES:33554432} {
+        throw("object is %d bytes, above GCS_MAX_FILE_BYTES".format($size))
+      } else {
+        this
+      }
+
   # Turns a file into one message per event. Accepted files, plain or gzipped
   # (detected from the content, so the object name and Content-Encoding do
   # not matter):
@@ -56,12 +85,21 @@ processor_resources:
   #   - a batch like POST /api/v1/events/batch: {"events": [...]}
   # An event is either {"event": {...}} or the bare event object.
   - label: gcs_object_to_events
-    processors:
+    try:
+      # The gzip trailer holds the decompressed size (mod 2^32, little
+      # endian), so a file that would decompress above the limit fails here
+      # instead of exhausting memory. It is the last member's size, so a
+      # crafted or multi-member gzip can understate it.
       - mapping: |
-          root = if content().length() >= 2 && content().slice(0, 2).encode("hex") == "1f8b" {
-            content().decompress("gzip")
-          } else {
+          let gzipped = content().length() >= 18 && content().slice(0, 2).encode("hex") == "1f8b"
+          let t = if $gzipped { content().slice(-4).encode("hex") } else { "00000000" }
+          let isize = ("0x" + $t.slice(6, 8) + $t.slice(4, 6) + $t.slice(2, 4) + $t.slice(0, 2) + "p0").number()
+          root = if !$gzipped {
             content()
+          } else if $isize > ${GCS_MAX_FILE_BYTES:33554432} {
+            throw("gzip object decompresses to %d bytes, above GCS_MAX_FILE_BYTES".format($isize.int64()))
+          } else {
+            content().decompress("gzip")
           }
       # A stream of concatenated JSON values: covers NDJSON and a single
       # object. Blank lines are skipped, and an array arrives as one value.
@@ -81,6 +119,11 @@ processor_resources:
   - label: lago_event_mapping
     mapping: |
       let event = this.event.or(this)
+      root = if $event.type() != "object" {
+        throw("an event must be a JSON object, got %s".format($event.type()))
+      } else {
+        {}
+      }
       root.organization_id = "${ORGANIZATION_ID}"
       root.external_subscription_id = $event.external_subscription_id
       root.transaction_id = $event.transaction_id
@@ -90,10 +133,13 @@ processor_resources:
       root.ingested_at = timestamp_unix()
       root.source = "gcs_connector"
       root.source_metadata.api_post_processed = false
-      root.precise_total_amount_cents = if $event.precise_total_amount_cents.type() == "number" {
-        $event.precise_total_amount_cents
-      } else {
-        "0"
+      # events-processor reads this as a string: a JSON number fails to
+      # unmarshal and the event is dropped. format_json keeps plain decimals
+      # (1234567.891, not the 1.234567891e+06 that .string() gives).
+      root.precise_total_amount_cents = match $event.precise_total_amount_cents.type() {
+        "number" => $event.precise_total_amount_cents.format_json(no_indent: true).string(),
+        "string" => $event.precise_total_amount_cents,
+        _ => "0",
       }
 
 output_resources:
@@ -111,18 +157,13 @@ output_resources:
         count: ${KAFKA_BATCH_COUNT:100}
         byte_size: ${KAFKA_BATCH_BYTE_SIZE:1000000}
         period: ${KAFKA_BATCH_PERIOD:1s}
-  - label: lago_gcs_ingestor_dlq
-    gcp_pubsub:
-      project: "${GCP_PROJECT_ID}"
-      topic: "${GCS_DLQ_TOPIC:}"
-      credentials_json: "${GCP_CREDENTIALS_JSON:}"
 
 metrics:
   prometheus: {}
 
 tests:
   - name: "Event line mapping"
-    target_processors: "/processor_resources/1"
+    target_processors: "/processor_resources/2"
     environment:
       ORGANIZATION_ID: "123"
     input_batch:
@@ -133,12 +174,12 @@ tests:
             organization_id: "123"
             transaction_id: "456"
             source: "gcs_connector"
-            precise_total_amount_cents: 100
+            precise_total_amount_cents: "100"
         - json_contains:
             transaction_id: "457"
             precise_total_amount_cents: "0"
   - name: "Bare event, without the event envelope"
-    target_processors: "/processor_resources/1"
+    target_processors: "/processor_resources/2"
     environment:
       ORGANIZATION_ID: "123"
     input_batch:
@@ -148,31 +189,59 @@ tests:
             organization_id: "123"
             transaction_id: "458"
             code: "789"
-            precise_total_amount_cents: 7
+            precise_total_amount_cents: "7"
   - name: "NDJSON file with a blank line"
-    target_processors: "/processor_resources/0"
+    target_processors: "/processor_resources/1"
     input_batch:
       - content: "{\"event\":{\"transaction_id\":\"a\"}}\n\n{\"event\":{\"transaction_id\":\"b\"}}\n"
     output_batches:
       - - json_equals: {event: {transaction_id: "a"}}
         - json_equals: {event: {transaction_id: "b"}}
   - name: "Single pretty-printed event"
-    target_processors: "/processor_resources/0"
+    target_processors: "/processor_resources/1"
     input_batch:
       - content: "{\n  \"event\": {\n    \"transaction_id\": \"a\"\n  }\n}\n"
     output_batches:
       - - json_equals: {event: {transaction_id: "a"}}
   - name: "JSON array of events"
-    target_processors: "/processor_resources/0"
+    target_processors: "/processor_resources/1"
     input_batch:
       - content: '[{"event":{"transaction_id":"a"}},{"transaction_id":"b"}]'
     output_batches:
       - - json_equals: {event: {transaction_id: "a"}}
         - json_equals: {transaction_id: "b"}
   - name: "Batch API shape"
-    target_processors: "/processor_resources/0"
+    target_processors: "/processor_resources/1"
     input_batch:
       - content: '{"events":[{"transaction_id":"a"},{"transaction_id":"b"}]}'
     output_batches:
       - - json_equals: {transaction_id: "a"}
         - json_equals: {transaction_id: "b"}
+  - name: "Amounts become strings, decimals kept plain"
+    target_processors: "/processor_resources/2"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: '{"transaction_id":"a","precise_total_amount_cents":1234567.891}'
+      - content: '{"transaction_id":"b","precise_total_amount_cents":"42.10"}'
+      - content: '{"transaction_id":"c","precise_total_amount_cents":null}'
+    output_batches:
+      - - json_contains: {transaction_id: "a", precise_total_amount_cents: "1234567.891"}
+        - json_contains: {transaction_id: "b", precise_total_amount_cents: "42.10"}
+        - json_contains: {transaction_id: "c", precise_total_amount_cents: "0"}
+  - name: "Object size within the limit"
+    target_processors: "/processor_resources/0"
+    environment:
+      GCS_MAX_FILE_BYTES: "1000"
+    input_batch:
+      - content: '{"name":"in/a.json","size":"1000"}'
+    output_batches:
+      - - json_equals: {name: "in/a.json", size: "1000"}
+  - name: "An event that is not an object fails"
+    target_processors: "/processor_resources/2"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: '"not an event"'
+    output_batches:
+      - - bloblang: 'errored()'
