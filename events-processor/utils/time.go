@@ -39,12 +39,13 @@ func parseUnixFloat(floatTimestamp float64) (parsedTimestamp, error) {
 		return parsedTimestamp{}, fmt.Errorf("unix timestamp %g out of supported range [%d, %d]", floatTimestamp, minUnixTimestampSeconds, maxUnixTimestampSeconds)
 	}
 
-	seconds := int64(floatTimestamp)
-	nanoseconds := int64((floatTimestamp - float64(seconds)) * 1e9)
+	millis := int64(math.Trunc(floatTimestamp * 1000))
+	seconds := millis / 1000
+	nanoseconds := (millis % 1000) * int64(time.Millisecond)
 	return parsedTimestamp{
 		seconds:     seconds,
 		nanoseconds: nanoseconds,
-		floatValue:  math.Trunc(floatTimestamp*1000) / 1000,
+		floatValue:  float64(millis) / 1000,
 	}, nil
 }
 
