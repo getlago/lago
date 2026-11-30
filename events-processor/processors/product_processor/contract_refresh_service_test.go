@@ -23,10 +23,8 @@ func TestFlagContractRefresh(t *testing.T) {
 		flagStore := &tests.MockFlagStore{}
 		service := NewContractRefreshService(flagStore)
 
-		result := service.FlagContractRefresh(context.Background(), buildEnrichedEvent("contract_ext_id"))
+		service.FlagContractRefresh(context.Background(), buildEnrichedEvent("contract_ext_id"))
 
-		assert.True(t, result.Success())
-		assert.True(t, result.Value())
 		assert.Equal(t, 1, flagStore.ExecutionCount)
 		assert.Equal(t, orgID+":contract_ext_id", flagStore.Key)
 	})
@@ -37,29 +35,26 @@ func TestFlagContractRefresh(t *testing.T) {
 
 		// The API splits the member on the first ":" and the last "|", so both can
 		// appear in the external id.
-		result := service.FlagContractRefresh(context.Background(), buildEnrichedEvent("ctr:2026|eu"))
+		service.FlagContractRefresh(context.Background(), buildEnrichedEvent("ctr:2026|eu"))
 
-		assert.True(t, result.Success())
 		assert.Equal(t, orgID+":ctr:2026|eu", flagStore.Key)
 	})
 
-	t.Run("fails when the flag store fails", func(t *testing.T) {
+	t.Run("only logs when the flag store fails", func(t *testing.T) {
 		flagStore := &tests.MockFlagStore{ReturnedError: errors.New("connection refused")}
 		service := NewContractRefreshService(flagStore)
 
-		result := service.FlagContractRefresh(context.Background(), buildEnrichedEvent("contract_ext_id"))
-
-		assert.True(t, result.Failure())
-		assert.EqualError(t, result.Error(), "connection refused")
+		assert.NotPanics(t, func() {
+			service.FlagContractRefresh(context.Background(), buildEnrichedEvent("contract_ext_id"))
+		})
 		assert.Equal(t, 1, flagStore.ExecutionCount)
 	})
 
 	t.Run("flags nothing without a flag store", func(t *testing.T) {
 		service := NewContractRefreshService(nil)
 
-		result := service.FlagContractRefresh(context.Background(), buildEnrichedEvent("contract_ext_id"))
-
-		assert.True(t, result.Success())
-		assert.False(t, result.Value())
+		assert.NotPanics(t, func() {
+			service.FlagContractRefresh(context.Background(), buildEnrichedEvent("contract_ext_id"))
+		})
 	})
 }

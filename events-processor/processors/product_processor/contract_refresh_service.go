@@ -3,9 +3,9 @@ package product_processor
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/getlago/lago/events-processor/models"
-	"github.com/getlago/lago/events-processor/utils"
 )
 
 // ContractRefreshService adds the contract of an event to the contract_refreshed_v1
@@ -23,16 +23,20 @@ func NewContractRefreshService(flagStore models.Flagger) *ContractRefreshService
 }
 
 // FlagContractRefresh flags the organization and external contract id of the event.
-// Its value is false when there is no flag store.
-func (s *ContractRefreshService) FlagContractRefresh(ctx context.Context, event *models.ProductEnrichedEvent) utils.Result[bool] {
+// A failure is only logged: it must not fail an event that was already handed to the
+// producer, and the next event of the contract flags it again.
+func (s *ContractRefreshService) FlagContractRefresh(ctx context.Context, event *models.ProductEnrichedEvent) {
 	if s.flagStore == nil {
-		return utils.SuccessResult(false)
+		return
 	}
 
 	err := s.flagStore.Flag(ctx, fmt.Sprintf("%s:%s", event.OrganizationID, event.ExternalContractID))
 	if err != nil {
-		return utils.FailedBoolResult(err)
+		slog.Error(
+			"Error flagging contract refresh",
+			slog.String("organization_id", event.OrganizationID),
+			slog.String("external_contract_id", event.ExternalContractID),
+			slog.String("error", err.Error()),
+		)
 	}
-
-	return utils.SuccessResult(true)
 }

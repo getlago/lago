@@ -2,7 +2,6 @@ package product_processor
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -66,21 +65,11 @@ func (processor *ProductProcessor) processEvent(ctx context.Context, event *mode
 		processor.ProducerService.ProduceChargedInAdvanceEvent(ctx, enrichedEvent)
 	}
 
-	// The API tracks the contract of the events it post processes itself. A failed
-	// flag does not fail the event, which is already written: failing it would send
-	// the event to the dead letter queue or write it twice. The next event of the
-	// contract flags it again.
+	// The API tracks the contract of the events it post processes itself. Flagging
+	// must never delay nor fail the event, which is already handed to the producer:
+	// failing it could send the event to the dead letter queue or write it twice.
 	if event.NotAPIPostProcessed() {
-		flagResult := processor.RefreshService.FlagContractRefresh(ctx, enrichedEvent)
-		if flagResult.Failure() {
-			slog.Error(
-				"Error flagging contract refresh",
-				slog.String("organization_id", enrichedEvent.OrganizationID),
-				slog.String("external_contract_id", enrichedEvent.ExternalContractID),
-				slog.String("error", flagResult.ErrorMsg()),
-			)
-			utils.CaptureError(flagResult.Error())
-		}
+		go processor.RefreshService.FlagContractRefresh(ctx, enrichedEvent)
 	}
 
 	return enrichedEventResult

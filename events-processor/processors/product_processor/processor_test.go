@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -146,8 +147,42 @@ func TestProcessEventContractRefresh(t *testing.T) {
 
 				require.True(t, result.Success())
 				assert.Equal(t, 1, env.Producers.enriched.ExecutionCount)
-				assert.Equal(t, 1, env.FlagStore.ExecutionCount)
+
+				// The contract is flagged from a goroutine, so that it never delays the event.
+				assert.Eventually(t, func() bool {
+					return env.FlagStore.Executions() == 1
+				}, time.Second, 10*time.Millisecond)
 				assert.Equal(t, orgID+":contract_ext_id", env.FlagStore.Key)
+			})
+
+			t.Run("flags the contract of an API event the API does not post process", func(t *testing.T) {
+				metadatas := []struct {
+					name     string
+					metadata *models.SourceMetadata
+				}{
+					{"without metadata", nil},
+					{"without the post processing", &models.SourceMetadata{ApiPostProcess: false}},
+				}
+
+				for _, metadata := range metadatas {
+					t.Run(metadata.name, func(t *testing.T) {
+						env := setupTestEnv(t, mode.useCache)
+						defer env.Cleanup()
+
+						env.DataStore.SetBillableMetric(buildBillableMetric())
+
+						event := buildEvent()
+						event.Source = models.HTTP_RUBY
+						event.SourceMetadata = metadata.metadata
+						result := env.Processor.processEvent(context.Background(), &event)
+
+						require.True(t, result.Success())
+						assert.Eventually(t, func() bool {
+							return env.FlagStore.Executions() == 1
+						}, time.Second, 10*time.Millisecond)
+						assert.Equal(t, orgID+":contract_ext_id", env.FlagStore.Key)
+					})
+				}
 			})
 
 			t.Run("does not flag the contract of an event the API already post processed", func(t *testing.T) {
@@ -164,7 +199,9 @@ func TestProcessEventContractRefresh(t *testing.T) {
 				// The API tracks the contract of the events it post processes itself.
 				require.True(t, result.Success())
 				assert.Equal(t, 1, env.Producers.enriched.ExecutionCount)
-				assert.Equal(t, 0, env.FlagStore.ExecutionCount)
+
+				time.Sleep(50 * time.Millisecond)
+				assert.Equal(t, 0, env.FlagStore.Executions())
 			})
 
 			t.Run("writes the event and succeeds when the flag fails", func(t *testing.T) {
@@ -178,13 +215,15 @@ func TestProcessEventContractRefresh(t *testing.T) {
 				event := buildEvent()
 				result := env.Processor.processEvent(context.Background(), &event)
 
-				// A failure would send the written event to the dead letter queue, or
-				// write it twice when retried.
+				// A failure could send the event to the dead letter queue, or write it
+				// twice when retried.
 				require.True(t, result.Success())
 				assert.Equal(t, 1, env.Producers.enriched.ExecutionCount)
 				assert.Equal(t, 1, env.Producers.inAdvance.ExecutionCount)
 				assert.Equal(t, 0, env.Producers.deadLetter.ExecutionCount)
-				assert.Equal(t, 1, env.FlagStore.ExecutionCount)
+				assert.Eventually(t, func() bool {
+					return env.FlagStore.Executions() == 1
+				}, time.Second, 10*time.Millisecond)
 			})
 
 			t.Run("writes the event without a flag store", func(t *testing.T) {
@@ -211,11 +250,13 @@ func TestProcessEventContractRefresh(t *testing.T) {
 				event := buildEvent()
 				result := env.Processor.processEvent(context.Background(), &event)
 
-				// The contract is flagged only once its event is written.
+				// The contract is flagged only once its event is handed to the producer.
 				assert.False(t, result.Success())
 				assert.Equal(t, "fetch_advance_rate_card", result.ErrorCode())
 				assert.Equal(t, 0, env.Producers.enriched.ExecutionCount)
-				assert.Equal(t, 0, env.FlagStore.ExecutionCount)
+
+				time.Sleep(50 * time.Millisecond)
+				assert.Equal(t, 0, env.FlagStore.Executions())
 			})
 		})
 	}
