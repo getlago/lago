@@ -67,6 +67,52 @@
 |KAFKA_BATCH_BYTE_SIZE|Maximum size in bytes for batching, default: 1000000 (1MB)|No|
 |KAFKA_BATCH_PERIOD|Time period for batching, default: 1s|No|
 
+## GCS Connector
+
+Ingests every file uploaded to a Google Cloud Storage bucket. `gcp_cloud_storage` (the input) only lists a bucket once, so new files are picked up through the bucket's Pub/Sub notifications: the connector reads a subscription, keeps `OBJECT_FINALIZE` events, downloads the object and emits one event per line.
+
+Files are newline-delimited JSON, one event per line in the format above. Files whose name ends in `.gz` are gunzipped first. Each file is loaded in memory whole, and a failed or redelivered notification replays the whole file, so events rely on `transaction_id` for deduplication.
+
+### GCP setup
+
+```shell
+# Topic, and let the bucket's GCS service agent publish to it
+gcloud pubsub topics create lago-events-uploads
+gcloud pubsub topics add-iam-policy-binding lago-events-uploads \
+  --member="serviceAccount:$(gcloud storage service-agent --project=PROJECT)" \
+  --role=roles/pubsub.publisher
+
+# Notify on new or overwritten objects
+gcloud storage buckets notifications create gs://BUCKET \
+  --topic=lago-events-uploads --event-types=OBJECT_FINALIZE --payload-format=json
+
+# Subscription read by the connector
+gcloud pubsub subscriptions create lago-connector --topic=lago-events-uploads --ack-deadline=300
+```
+
+The connector's service account needs `roles/pubsub.subscriber` on the subscription, `roles/storage.objectViewer` on the bucket and, with a dead letter topic, `roles/pubsub.publisher` on that topic.
+
+### Environment Variables
+
+|Environment Variable|Description|Required|
+|---|---|---|
+|GCP_PROJECT_ID|GCP project of the Pub/Sub subscription (and dead letter topic)|Yes|
+|GCS_PUBSUB_SUBSCRIPTION|Pub/Sub subscription receiving the bucket notifications|Yes|
+|GCS_BUCKET|Bucket the files are uploaded to|Yes|
+|GCS_PREFIX|Only ingest objects whose name starts with this prefix, default: all|No|
+|GCS_MAX_OUTSTANDING_FILES|Files processed concurrently, default: 10|No|
+|GCS_DLQ_TOPIC|Pub/Sub topic for events that failed processing|No|
+|GCP_CREDENTIALS_JSON|Service account key JSON, default: the environment's credentials|No|
+|ORGANIZATION_ID|Lago organization ID|Yes|
+|KAFKA_BROKERS|Redpanda Broker|Yes|
+|KAFKA_USER|Redpanda User|Yes|
+|KAFKA_PASSWORD|Redpanda Password|Yes|
+|KAFKA_TOPIC|Redpanda Topic to send events|Yes|
+|KAFKA_TLS|Enable TLS for Kafka connection, default: true|No|
+|KAFKA_BATCH_COUNT|Number of messages to batch before sending, default: 100|No|
+|KAFKA_BATCH_BYTE_SIZE|Maximum size in bytes for batching, default: 1000000 (1MB)|No|
+|KAFKA_BATCH_PERIOD|Time period for batching, default: 1s|No|
+
 ## HTTP Server
 
 ### Environment Variables
@@ -89,8 +135,8 @@
 
 ```shell
 docker build -t lago-connectors:test connectors
-docker run --rm --entrypoint /redpanda-connect lago-connectors:test test ./sqs.yml
-docker run --rm --entrypoint /redpanda-connect lago-connectors:test lint ./sqs.yml ./kinesis.yml ./http.yml
+docker run --rm --entrypoint /redpanda-connect lago-connectors:test test ./sqs.yml ./gcs.yml
+docker run --rm --entrypoint /redpanda-connect lago-connectors:test lint ./sqs.yml ./kinesis.yml ./http.yml ./gcs.yml
 ```
 
 `lint` reports the unset environment variables. Any other finding needs a config change.

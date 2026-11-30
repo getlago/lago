@@ -3,11 +3,13 @@
 // Upstream's docker.redpanda.com/redpandadata/connect image links
 // public/components/all — every component Redpanda Connect ships (~80
 // packages: amqp, postgres, mongodb, snowflake, thrift, git, ...). Lago's
-// configs in this directory use four of them:
+// configs in this directory use these:
 //
 //	http.yml      http_server, kafka_franz, broker, mapping, sync_response
 //	sqs.yml       aws_sqs,     kafka_franz, switch,  mapping
 //	kinesis.yml   aws_kinesis (+ dynamodb checkpointing), kafka_franz
+//	gcs.yml       gcp_pubsub (in/out), gcp_cloud_storage cache, kafka_franz,
+//	              cache, decompress, unarchive, switch, mapping
 //
 // Everything else was dead weight that still shipped its CVEs: amqp091-go
 // and jackc/pgx alone carried 5 of the image's 14 critical findings, for
@@ -25,6 +27,10 @@ import (
 
 	// aws_sqs, aws_kinesis (and the DynamoDB checkpoint table kinesis.yml uses)
 	_ "github.com/redpanda-data/connect/v4/public/components/aws"
+	// gcp_pubsub input/output and the gcp_cloud_storage cache gcs.yml fetches
+	// objects with. The package also registers BigQuery and Vertex AI
+	// components; there is no finer-grained import.
+	_ "github.com/redpanda-data/connect/v4/public/components/gcp"
 	// http_server input and sync_response output
 	_ "github.com/redpanda-data/connect/v4/public/components/io"
 	// kafka_franz input/output
