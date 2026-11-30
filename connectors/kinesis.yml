@@ -37,10 +37,15 @@ processor_resources:
       root.ingested_at = timestamp_unix()
       root.source = "kinesis_connector"
       root.source_metadata.api_post_processed = false
-      root.precise_total_amount_cents = if this.precise_total_amount_cents.type() == "number" {
-        this.precise_total_amount_cents
-      } else {
-        "0"
+      # events-processor reads this as a string: a JSON number fails to
+      # unmarshal and the event is dropped. format_json keeps plain decimals
+      # (1234567.891, not the 1.234567891e+06 that .string() gives). The
+      # amount is a variable because `this` is the matched value inside match.
+      let amount = this.precise_total_amount_cents
+      root.precise_total_amount_cents = match $amount.type() {
+        "number" => $amount.format_json(no_indent: true).string(),
+        "string" => $amount,
+        _ => "0",
       }
 
 output_resources:
@@ -61,3 +66,19 @@ output_resources:
 
 metrics:
   prometheus: {}
+
+tests:
+  - name: "Amounts become strings, decimals kept plain"
+    target_processors: "/pipeline/processors"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: '{"transaction_id":"a","precise_total_amount_cents":1234567.891}'
+      - content: '{"transaction_id":"b","precise_total_amount_cents":100}'
+      - content: '{"transaction_id":"c","precise_total_amount_cents":"42.10"}'
+      - content: '{"transaction_id":"d"}'
+    output_batches:
+      - - json_contains: {transaction_id: "a", precise_total_amount_cents: "1234567.891"}
+        - json_contains: {transaction_id: "b", precise_total_amount_cents: "100"}
+        - json_contains: {transaction_id: "c", precise_total_amount_cents: "42.10"}
+        - json_contains: {transaction_id: "d", precise_total_amount_cents: "0"}

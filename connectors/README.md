@@ -89,7 +89,7 @@
 
 ```shell
 docker build -t lago-connectors:test connectors
-docker run --rm --entrypoint /redpanda-connect lago-connectors:test test ./sqs.yml
+docker run --rm --entrypoint /redpanda-connect lago-connectors:test test ./sqs.yml ./kinesis.yml ./http.yml
 docker run --rm --entrypoint /redpanda-connect lago-connectors:test lint ./sqs.yml ./kinesis.yml ./http.yml
 ```
 
