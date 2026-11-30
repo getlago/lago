@@ -1,0 +1,35 @@
+name: "Compose config"
+on:
+  pull_request:
+    paths:
+      - 'docker-compose.yml'
+      - 'deploy/**'
+      - '.github/workflows/compose-config.yml'
+  workflow_dispatch:
+jobs:
+  compose-config:
+    name: Compose config
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            docker-compose.yml
+            deploy/
+      # Every compose file must stop when any one secret is missing, and render with all of them
+      - name: Check the compose files
+        run: |
+          files="docker-compose.yml deploy/docker-compose.local.yml deploy/docker-compose.light.yml deploy/docker-compose.production.yml"
+          secrets="SECRET_KEY_BASE LAGO_ENCRYPTION_PRIMARY_KEY LAGO_ENCRYPTION_DETERMINISTIC_KEY LAGO_ENCRYPTION_KEY_DERIVATION_SALT"
+          for s in $secrets; do echo "$s=$(openssl rand -hex 32)"; done > ci.env
+          for f in $files; do
+            docker compose -f "$f" --env-file ci.env config -q
+            for s in $secrets; do
+              grep -v "^$s=" ci.env > missing.env
+              if docker compose -f "$f" --env-file missing.env config -q 2>/dev/null; then
+                echo "::error file=$f::renders without $s"
+                exit 1
+              fi
+            done
+          done
