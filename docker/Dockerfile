@@ -14,9 +14,9 @@
 # lago-packages publish. Docker builds from the digest, so a build is
 # reproducible. Renovate (getlago/lago-packages renovate/lago-bases) moves tag
 # and digest together when a newer base is published.
-ARG API_BUILD_IMAGE=ghcr.io/getlago/lago-api-build:20261129-r2657@sha256:91d5690f0496065aa618a69614114f93eb849dc0e991e9721404415a1c9e2d56
-ARG FRONT_BUILD_IMAGE=ghcr.io/getlago/lago-front-build:20261129-r2659@sha256:8fc22f2c2ccfc67e3e013a7d57eeea25ca4d6a3d1801da6f701edb5274c2f810
-ARG RUNTIME_IMAGE=ghcr.io/getlago/lago-allinone-base:20261129-r2655@sha256:bd7df26c7311cebdc0bc3d0bbaa110f4fc7682fa2162810ed7d81626e7bd0ee1
+ARG API_BUILD_IMAGE=ghcr.io/getlago/lago-api-build:20261130-r2711@sha256:7c94021406bca23f3b60abd1db33c626614f1c3658704a935e4e7e1d983b3391
+ARG FRONT_BUILD_IMAGE=ghcr.io/getlago/lago-front-build:20261130-r2713@sha256:b2b855acb78ab24407068413f02c35891c7a62ea2aa4680eecb6cdad41759241
+ARG RUNTIME_IMAGE=ghcr.io/getlago/lago-allinone-base:20261130-r2709@sha256:4801c1e0aca58037ab449bc3f35bae13392b22db0080eb284571ba6f0bc19ea7
 
 # ---------------------------------------------------------------------------
 # Front build — the static bundle that nginx serves.
