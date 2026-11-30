@@ -1,0 +1,178 @@
+# GCS connector: reacts to new objects via GCS -> Pub/Sub notifications.
+#
+# gcp_cloud_storage (the input) only lists a bucket once and stops; it has no
+# notification mode like aws_s3's `sqs` block. So the trigger is a Pub/Sub
+# subscription on the bucket's OBJECT_FINALIZE notifications, and the object
+# is fetched with the gcp_cloud_storage cache, keyed by the notified objectId.
+input:
+  label: gcs_lago_ingestor
+  gcp_pubsub:
+    project: "${GCP_PROJECT_ID}"
+    subscription: "${GCS_PUBSUB_SUBSCRIPTION}"
+    credentials_json: "${GCP_CREDENTIALS_JSON:}"
+    max_outstanding_messages: ${GCS_MAX_OUTSTANDING_FILES:10}
+
+pipeline:
+  processors:
+    # Only new/overwritten objects. Drop deletes, metadata updates, and
+    # anything outside the optional prefix.
+    - mapping: |
+        root = if meta("eventType") != "OBJECT_FINALIZE" ||
+                  !meta("objectId").has_prefix("${GCS_PREFIX:}") {
+          deleted()
+        }
+    # Replace the notification body with the object's content.
+    - cache:
+        resource: gcs_bucket
+        operator: get
+        key: '${! meta("objectId") }'
+    # One message per event from here on; the Pub/Sub message is acked once
+    # every event of the file is delivered.
+    - resource: gcs_object_to_events
+    - resource: lago_event_mapping
+
+output:
+  switch:
+    cases:
+      - check: errored() && env("GCS_DLQ_TOPIC").type() == "string"
+        output:
+          resource: lago_gcs_ingestor_dlq
+      - output:
+          resource: lago_redpanda_events_raw
+
+cache_resources:
+  - label: gcs_bucket
+    gcp_cloud_storage:
+      bucket: "${GCS_BUCKET}"
+      credentials_json: "${GCP_CREDENTIALS_JSON:}"
+
+processor_resources:
+  # Turns a file into one message per event. Accepted files, plain or gzipped
+  # (detected from the content, so the object name and Content-Encoding do
+  # not matter):
+  #   - NDJSON, one event per line
+  #   - a single JSON event, pretty-printed or not
+  #   - a JSON array of events
+  #   - a batch like POST /api/v1/events/batch: {"events": [...]}
+  # An event is either {"event": {...}} or the bare event object.
+  - label: gcs_object_to_events
+    processors:
+      - mapping: |
+          root = if content().length() >= 2 && content().slice(0, 2).encode("hex") == "1f8b" {
+            content().decompress("gzip")
+          } else {
+            content()
+          }
+      # A stream of concatenated JSON values: covers NDJSON and a single
+      # object. Blank lines are skipped, and an array arrives as one value.
+      - unarchive:
+          format: json_documents
+      - switch:
+          - check: this.type() == "array"
+            processors:
+              - unarchive:
+                  format: json_array
+          - check: this.events.type() == "array"
+            processors:
+              - mapping: root = this.events
+              - unarchive:
+                  format: json_array
+
+  - label: lago_event_mapping
+    mapping: |
+      let event = this.event.or(this)
+      root.organization_id = "${ORGANIZATION_ID}"
+      root.external_subscription_id = $event.external_subscription_id
+      root.transaction_id = $event.transaction_id
+      root.code = $event.code
+      root.timestamp = $event.timestamp
+      root.properties = $event.properties
+      root.ingested_at = timestamp_unix()
+      root.source = "gcs_connector"
+      root.source_metadata.api_post_processed = false
+      root.precise_total_amount_cents = if $event.precise_total_amount_cents.type() == "number" {
+        $event.precise_total_amount_cents
+      } else {
+        "0"
+      }
+
+output_resources:
+  - label: lago_redpanda_events_raw
+    kafka_franz:
+      seed_brokers: ["${KAFKA_BROKERS}"]
+      topic: "${KAFKA_TOPIC}"
+      tls:
+        enabled: ${KAFKA_TLS:true}
+      sasl:
+        - mechanism: SCRAM-SHA-512
+          username: "${KAFKA_USER}"
+          password: "${KAFKA_PASSWORD}"
+      batching:
+        count: ${KAFKA_BATCH_COUNT:100}
+        byte_size: ${KAFKA_BATCH_BYTE_SIZE:1000000}
+        period: ${KAFKA_BATCH_PERIOD:1s}
+  - label: lago_gcs_ingestor_dlq
+    gcp_pubsub:
+      project: "${GCP_PROJECT_ID}"
+      topic: "${GCS_DLQ_TOPIC:}"
+      credentials_json: "${GCP_CREDENTIALS_JSON:}"
+
+metrics:
+  prometheus: {}
+
+tests:
+  - name: "Event line mapping"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: '{"event":{"external_subscription_id":"123","transaction_id":"456","code":"789","timestamp":1609459200,"properties":{"key1":"value1"},"precise_total_amount_cents":100}}'
+      - content: '{"event":{"external_subscription_id":"123","transaction_id":"457","code":"789","timestamp":1609459200,"properties":{"key1":"value1"}}}'
+    output_batches:
+      - - json_contains:
+            organization_id: "123"
+            transaction_id: "456"
+            source: "gcs_connector"
+            precise_total_amount_cents: 100
+        - json_contains:
+            transaction_id: "457"
+            precise_total_amount_cents: "0"
+  - name: "Bare event, without the event envelope"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: '{"external_subscription_id":"123","transaction_id":"458","code":"789","timestamp":1609459200,"properties":{"key1":"value1"},"precise_total_amount_cents":7}'
+    output_batches:
+      - - json_contains:
+            organization_id: "123"
+            transaction_id: "458"
+            code: "789"
+            precise_total_amount_cents: 7
+  - name: "NDJSON file with a blank line"
+    target_processors: "/processor_resources/0"
+    input_batch:
+      - content: "{\"event\":{\"transaction_id\":\"a\"}}\n\n{\"event\":{\"transaction_id\":\"b\"}}\n"
+    output_batches:
+      - - json_equals: {event: {transaction_id: "a"}}
+        - json_equals: {event: {transaction_id: "b"}}
+  - name: "Single pretty-printed event"
+    target_processors: "/processor_resources/0"
+    input_batch:
+      - content: "{\n  \"event\": {\n    \"transaction_id\": \"a\"\n  }\n}\n"
+    output_batches:
+      - - json_equals: {event: {transaction_id: "a"}}
+  - name: "JSON array of events"
+    target_processors: "/processor_resources/0"
+    input_batch:
+      - content: '[{"event":{"transaction_id":"a"}},{"transaction_id":"b"}]'
+    output_batches:
+      - - json_equals: {event: {transaction_id: "a"}}
+        - json_equals: {transaction_id: "b"}
+  - name: "Batch API shape"
+    target_processors: "/processor_resources/0"
+    input_batch:
+      - content: '{"events":[{"transaction_id":"a"},{"transaction_id":"b"}]}'
+    output_batches:
+      - - json_equals: {transaction_id: "a"}
+        - json_equals: {transaction_id: "b"}
