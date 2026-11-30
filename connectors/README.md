@@ -71,7 +71,16 @@
 
 Ingests every file uploaded to a Google Cloud Storage bucket. `gcp_cloud_storage` (the input) only lists a bucket once, so new files are picked up through the bucket's Pub/Sub notifications: the connector reads a subscription, keeps `OBJECT_FINALIZE` events, downloads the object and emits one event per line.
 
-Files are newline-delimited JSON, one event per line in the format above. Files whose name ends in `.gz` are gunzipped first. Each file is loaded in memory whole, and a failed or redelivered notification replays the whole file, so events rely on `transaction_id` for deduplication.
+Accepted files, plain JSON or gzipped JSON (gzip is detected from the content, so the object name and `Content-Encoding` do not matter):
+
+- newline-delimited JSON, one event per line
+- a single JSON event, pretty-printed or not
+- a JSON array of events
+- a batch shaped like `POST /api/v1/events/batch`: `{"events": [...]}`
+
+An event is either in the format above (`{"event": {...}}`) or the bare event object. A file that is not valid JSON produces no events: it goes to the dead letter topic whole, as one message.
+
+Each file is loaded in memory whole, and a failed or redelivered notification replays the whole file, so events rely on `transaction_id` for deduplication.
 
 ### GCP setup
 
