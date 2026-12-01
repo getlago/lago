@@ -60,6 +60,8 @@ func StartProcessingProductEvents(ctx context.Context, config *Config) {
 		product_processor.NewProducerService(enrichedProducer, inAdvanceProducer, deadLetterQueue),
 	)
 
+	maxAge := retryMaxAge()
+
 	// The consumer group name includes the topic, so LAGO_KAFKA_CONSUMER_GROUP can
 	// be shared with the subscription pipeline.
 	cg, err := kafka.NewConsumerGroup(
@@ -67,8 +69,8 @@ func StartProcessingProductEvents(ctx context.Context, config *Config) {
 		&kafka.ConsumerGroupConfig{
 			Topic:         os.Getenv(envLagoKafkaProductRawEventsTopic),
 			ConsumerGroup: os.Getenv(envLagoKafkaConsumerGroup),
-			ProcessRecords: func(ctx context.Context, records []*kgo.Record) []*kgo.Record {
-				return productProcessor.ProcessEvents(ctx, records)
+			NewBatch: func(records []*kgo.Record) kafka.RecordBatch {
+				return productProcessor.NewBatch(records, maxAge)
 			},
 		})
 	if err != nil {

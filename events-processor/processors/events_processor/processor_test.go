@@ -646,8 +646,8 @@ func TestProcessEventSteps(t *testing.T) {
 		assert.True(t, result.IsRetryable())
 		assert.Equal(t, "flag_subscription_refresh", result.ErrorCode())
 
-		// The pay in advance charge is not looked up again: its message is already produced.
-		expectEnrichmentLookups(store, event)
+		// No lookup is expected, as an unexpected query fails the result: the enriched event is
+		// reused and the charged in advance event is already produced.
 		testEnv.FlagStore.ReturnedError = nil
 
 		result = testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
@@ -671,8 +671,7 @@ func TestProcessEventSteps(t *testing.T) {
 		result := testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
 		require.False(t, result.Success())
 
-		// Only the enrichment lookups are expected: a charge lookup would fail the result.
-		expectEnrichmentLookups(store, event)
+		// No lookup is expected, as an unexpected query fails the result.
 		testEnv.FlagStore.ReturnedError = nil
 
 		result = testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
@@ -734,7 +733,7 @@ func TestProcessEventSteps(t *testing.T) {
 		assert.True(t, result.IsRetryable())
 		assert.Equal(t, "flag_subscription_refresh", result.ErrorCode())
 
-		expectEnrichmentLookups(store, event)
+		// The enriched event is reused: only the pay in advance charge is looked up again.
 		expectPayInAdvanceCharge(store, event)
 		testEnv.FlagStore.ReturnedError = nil
 
@@ -743,6 +742,7 @@ func TestProcessEventSteps(t *testing.T) {
 		assert.False(t, result.IsRetryable())
 		assert.Equal(t, "produce_charged_in_advance_event", result.ErrorCode())
 		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+		assert.Equal(t, 2, testEnv.Producers.inAdvanceProducer.ExecutionCount)
 		assert.Equal(t, 2, testEnv.FlagStore.ExecutionCount)
 	})
 }
@@ -759,10 +759,10 @@ func TestProcessEventsWhenTheEnrichedEventIsNotProduced(t *testing.T) {
 	require.NoError(t, err)
 	records := []*kgo.Record{{Value: data, Offset: 1}}
 
-	processed := testEnv.EventProcessor.ProcessEvents(context.Background(), records)
+	pending := testEnv.EventProcessor.NewBatch(records, time.Hour).Process(context.Background())
 
-	// The record goes to the dead letter queue once and is committed.
-	assert.Equal(t, records, processed)
+	// The record goes to the dead letter queue once, and is not retried.
+	assert.Equal(t, 0, pending.Count)
 	assert.Equal(t, 1, testEnv.Producers.deadLetterProducer.ExecutionCount)
 
 	var deadLetter map[string]any

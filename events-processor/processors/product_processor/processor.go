@@ -2,9 +2,11 @@ package product_processor
 
 import (
 	"context"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/getlago/lago/events-processor/config/kafka"
 	"github.com/getlago/lago/events-processor/models"
 	"github.com/getlago/lago/events-processor/processors/pipeline"
 	"github.com/getlago/lago/events-processor/utils"
@@ -24,15 +26,17 @@ func NewProductProcessor(enrichmentService *EnrichmentService, producerService *
 	}
 }
 
-func (processor *ProductProcessor) ProcessEvents(ctx context.Context, records []*kgo.Record) []*kgo.Record {
-	return pipeline.ProcessRecords(
-		ctx,
+// NewBatch prepares the records of one poll. A record failing with a retryable error is
+// retried until it is older than maxRetryAge.
+func (processor *ProductProcessor) NewBatch(records []*kgo.Record, maxRetryAge time.Duration) kafka.RecordBatch {
+	return pipeline.NewBatch(
 		records,
 		"ProductProcess.ProcessEvents",
 		func(ctx context.Context, event *models.ProductEvent, progress *pipeline.Progress) utils.AnyResult {
 			return processor.processEvent(ctx, event, progress)
 		},
 		processor.ProducerService.ProduceToDeadLetterQueue,
+		maxRetryAge,
 	)
 }
 
@@ -40,12 +44,14 @@ func (processor *ProductProcessor) ProcessEvents(ctx context.Context, records []
 // when its contract bills the metric in advance. The API then picks the rate card.
 // progress skips the steps an earlier attempt of the record already went through.
 func (processor *ProductProcessor) processEvent(ctx context.Context, event *models.ProductEvent, progress *pipeline.Progress) utils.Result[*models.ProductEnrichedEvent] {
-	enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
-	if enrichedEventResult.Failure() {
-		return enrichedEventResult
+	enrichedEvent, produced := progress.Enriched().(*models.ProductEnrichedEvent)
+	if !produced {
+		enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
+		if enrichedEventResult.Failure() {
+			return enrichedEventResult
+		}
+		enrichedEvent = enrichedEventResult.Value()
 	}
-
-	enrichedEvent := enrichedEventResult.Value()
 
 	// Looked up before anything is produced, so that a failed lookup leaves nothing to undo.
 	chargedInAdvance := false
@@ -61,14 +67,18 @@ func (processor *ProductProcessor) processEvent(ctx context.Context, event *mode
 	}
 
 	err := progress.Run(pipeline.StepEnriched, func() error {
-		return processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent)
+		if err := processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent); err != nil {
+			return err
+		}
+		progress.KeepEnriched(enrichedEvent)
+		return nil
 	})
 	if err != nil {
 		return pipeline.ProduceFailedResult[*models.ProductEnrichedEvent](err, "produce_enriched_event", "Error producing enriched event")
 	}
 
 	if !chargedInAdvance {
-		return enrichedEventResult
+		return utils.SuccessResult(enrichedEvent)
 	}
 
 	err = progress.Run(pipeline.StepChargedInAdvance, func() error {
@@ -78,5 +88,5 @@ func (processor *ProductProcessor) processEvent(ctx context.Context, event *mode
 		return pipeline.ProduceFailedResult[*models.ProductEnrichedEvent](err, "produce_charged_in_advance_event", "Error producing charged in advance event")
 	}
 
-	return enrichedEventResult
+	return utils.SuccessResult(enrichedEvent)
 }

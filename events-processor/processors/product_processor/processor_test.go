@@ -3,6 +3,7 @@ package product_processor
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -189,7 +190,7 @@ func TestProcessEventAgain(t *testing.T) {
 				result := env.Processor.processEvent(context.Background(), &event, progress)
 				require.False(t, result.Success())
 
-				env.DataStore.SetBillableMetric(buildBillableMetric())
+				// The enriched event is reused: only the rate card is looked up again.
 				env.DataStore.ExpectAdvanceRateCard(true)
 				env.Producers.inAdvance.Fail = false
 
@@ -236,10 +237,10 @@ func TestProcessEventsWhenTheEnrichedEventIsNotProduced(t *testing.T) {
 	env.Producers.enriched.Fail = true
 
 	records := []*kgo.Record{eventRecord(t, 1, buildEvent())}
-	processed := env.Processor.ProcessEvents(context.Background(), records)
+	pending := env.Processor.NewBatch(records, time.Hour).Process(context.Background())
 
-	// The record goes to the dead letter queue once and is committed.
-	assert.Equal(t, records, processed)
+	// The record goes to the dead letter queue once, and is not retried.
+	assert.Equal(t, 0, pending.Count)
 	assert.Equal(t, 1, env.Producers.deadLetter.ExecutionCount)
 }
 
@@ -260,12 +261,12 @@ func TestProcessEvents(t *testing.T) {
 		{Value: []byte("not json"), Offset: 3},
 	}
 
-	processed := env.Processor.ProcessEvents(context.Background(), records)
+	pending := env.Processor.NewBatch(records, time.Hour).Process(context.Background())
 
-	// Every record is committed: the valid one is enriched, the one without a
+	// No record is left to retry: the valid one is enriched, the one without a
 	// contract id goes to the dead letter queue although it was just ingested
 	// (it is not retried), and unparsable JSON is skipped.
-	assert.Len(t, processed, 3)
+	assert.Equal(t, 0, pending.Count)
 	assert.Equal(t, 1, env.Producers.enriched.ExecutionCount)
 	assert.Equal(t, 1, env.Producers.deadLetter.ExecutionCount)
 }

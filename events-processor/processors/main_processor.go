@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -27,6 +28,7 @@ var (
 const (
 	envEnv                                         = "ENV"
 	envLagoEventsProcessorDatabaseMaxConnections   = "LAGO_EVENTS_PROCESSOR_DATABASE_MAX_CONNECTIONS"
+	envLagoEventsProcessorRetryMaxAge              = "LAGO_EVENTS_PROCESSOR_RETRY_MAX_AGE"
 	envLagoKafkaBootstrapServers                   = "LAGO_KAFKA_BOOTSTRAP_SERVERS"
 	envLagoKafkaConsumerGroup                      = "LAGO_KAFKA_CONSUMER_GROUP"
 	envLagoKafkaEnrichedEventsTopic                = "LAGO_KAFKA_ENRICHED_EVENTS_TOPIC"
@@ -52,9 +54,35 @@ const (
 	envLagoRedisStoreTLS                           = "LAGO_REDIS_STORE_TLS"
 )
 
+// defaultRetryMaxAge is how long after its ingestion a record failing with a retryable error
+// is retried before it goes to the dead letter queue.
+const defaultRetryMaxAge = 12 * time.Hour
+
 type Config struct {
 	TracerProvider tracing.TracerProvider
 	Cache          *cache.Cache
+}
+
+// retryMaxAge reads LAGO_EVENTS_PROCESSOR_RETRY_MAX_AGE, a Go duration such as "12h". "0" sends
+// records failing with a retryable error to the dead letter queue without retrying them.
+func retryMaxAge() time.Duration {
+	value := os.Getenv(envLagoEventsProcessorRetryMaxAge)
+	if value == "" {
+		return defaultRetryMaxAge
+	}
+
+	maxAge, err := time.ParseDuration(value)
+	if err != nil || maxAge < 0 {
+		slog.Warn(
+			"Invalid retry max age, using the default",
+			slog.String("variable", envLagoEventsProcessorRetryMaxAge),
+			slog.String("value", value),
+			slog.Duration("default", defaultRetryMaxAge),
+		)
+		return defaultRetryMaxAge
+	}
+
+	return maxAge
 }
 
 func initProducer(ctx context.Context, topicEnv string) (*kafka.Producer, error) {
@@ -192,13 +220,14 @@ func StartProcessingEvents(ctx context.Context, config *Config) {
 		events_processor.NewAttributionValuesService(attributionValuesProducer),
 	)
 
+	maxAge := retryMaxAge()
 	cg, err := kafka.NewConsumerGroup(
 		kafkaConfig,
 		&kafka.ConsumerGroupConfig{
 			Topic:         os.Getenv(envLagoKafkaRawEventsTopic),
 			ConsumerGroup: os.Getenv(envLagoKafkaConsumerGroup),
-			ProcessRecords: func(ctx context.Context, records []*kgo.Record) []*kgo.Record {
-				return processor.ProcessEvents(ctx, records)
+			NewBatch: func(records []*kgo.Record) kafka.RecordBatch {
+				return processor.NewBatch(records, maxAge)
 			},
 		})
 	if err != nil {

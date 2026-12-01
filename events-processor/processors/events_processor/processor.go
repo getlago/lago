@@ -2,9 +2,11 @@ package events_processor
 
 import (
 	"context"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/getlago/lago/events-processor/config/kafka"
 	"github.com/getlago/lago/events-processor/models"
 	"github.com/getlago/lago/events-processor/processors/pipeline"
 	"github.com/getlago/lago/events-processor/utils"
@@ -26,15 +28,17 @@ func NewEventProcessor(enrichmentService *EventEnrichmentService, producerServic
 	}
 }
 
-func (processor *EventProcessor) ProcessEvents(ctx context.Context, records []*kgo.Record) []*kgo.Record {
-	return pipeline.ProcessRecords(
-		ctx,
+// NewBatch prepares the records of one poll. A record failing with a retryable error is
+// retried until it is older than maxRetryAge.
+func (processor *EventProcessor) NewBatch(records []*kgo.Record, maxRetryAge time.Duration) kafka.RecordBatch {
+	return pipeline.NewBatch(
 		records,
 		"PostProcess.ProcessEvents",
 		func(ctx context.Context, event *models.Event, progress *pipeline.Progress) utils.AnyResult {
 			return processor.processEvent(ctx, event, progress)
 		},
 		processor.ProducerService.ProduceToDeadLetterQueue,
+		maxRetryAge,
 	)
 }
 
@@ -42,12 +46,15 @@ func (processor *EventProcessor) ProcessEvents(ctx context.Context, records []*k
 // to undo. The enriched event is then produced before the messages that make the API compute usage
 // including it. progress skips the steps an earlier attempt of the record already went through.
 func (processor *EventProcessor) processEvent(ctx context.Context, event *models.Event, progress *pipeline.Progress) utils.Result[*models.EnrichedEvent] {
-	enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
-	if enrichedEventResult.Failure() {
-		return failedResult(enrichedEventResult, enrichedEventResult.ErrorCode(), enrichedEventResult.ErrorMessage())
+	enrichedEvent, produced := progress.Enriched().(*models.EnrichedEvent)
+	if !produced {
+		enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
+		if enrichedEventResult.Failure() {
+			return failedResult(enrichedEventResult, enrichedEventResult.ErrorCode(), enrichedEventResult.ErrorMessage())
+		}
+		enrichedEvent = enrichedEventResult.Value()
 	}
 
-	enrichedEvent := enrichedEventResult.Value()
 	notifiesAPI := enrichedEvent.Subscription != nil && event.NotAPIPostProcessed()
 
 	if notifiesAPI && !progress.Done(pipeline.StepChargedInAdvance) {
@@ -65,6 +72,7 @@ func (processor *EventProcessor) processEvent(ctx context.Context, event *models
 		if err := processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent); err != nil {
 			return err
 		}
+		progress.KeepEnriched(enrichedEvent)
 
 		// Reporting values must never delay the event, so it runs in the background.
 		go processor.AttributionValuesService.ReportAttributionValues(ctx, enrichedEvent)
@@ -83,7 +91,7 @@ func (processor *EventProcessor) processEvent(ctx context.Context, event *models
 	})
 
 	// The enriched event is produced, so its usage is flagged even when its charged in advance
-	// event is not. A failed flag is returned first: it is retried, the failed push is not.
+	// event is not. A failed flag is returned first, so the record is retried with its push.
 	if !progress.Done(pipeline.StepFlagged) {
 		flagResult := processor.RefreshService.FlagSubscriptionRefresh(ctx, enrichedEvent)
 		if flagResult.Failure() {
