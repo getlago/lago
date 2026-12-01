@@ -62,14 +62,20 @@ func (c *fakeClient) isPaused() bool {
 }
 
 // fakeBatch reports pendingRounds[i] records left to retry after the i-th round, then none.
+// The pending records are the last ones of the batch. release, when set, holds each round.
 type fakeBatch struct {
 	mu            sync.Mutex
 	records       []*kgo.Record
 	pendingRounds []int
 	rounds        int
+	release       chan struct{}
 }
 
 func (b *fakeBatch) Process(_ context.Context) PendingRecords {
+	if b.release != nil {
+		<-b.release
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -81,8 +87,8 @@ func (b *fakeBatch) Process(_ context.Context) PendingRecords {
 
 	return PendingRecords{
 		Count:       b.pendingRounds[round],
-		FirstOffset: b.records[0].Offset,
-		LastOffset:  b.records[0].Offset,
+		FirstOffset: b.records[len(b.records)-b.pendingRounds[round]].Offset,
+		LastOffset:  b.records[len(b.records)-1].Offset,
 		ErrorCodes:  []string{"fetch_subscription"},
 		Err:         errors.New("connection refused"),
 	}
@@ -121,13 +127,18 @@ func (env *consumerTestEnv) batch(offset int64) *fakeBatch {
 // setupConsumer runs a partition consumer whose batch starting at an offset of pendingRounds
 // keeps records pending for those rounds.
 func setupConsumer(t *testing.T, pendingRounds map[int64][]int, backoff time.Duration) *consumerTestEnv {
+	return setupBlockingConsumer(t, pendingRounds, backoff, nil)
+}
+
+// setupBlockingConsumer holds every round until release receives.
+func setupBlockingConsumer(t *testing.T, pendingRounds map[int64][]int, backoff time.Duration, release chan struct{}) *consumerTestEnv {
 	env := &consumerTestEnv{client: &fakeClient{}, batches: make(map[int64]*fakeBatch)}
 
 	newBatch := func(rs []*kgo.Record) RecordBatch {
 		env.mu.Lock()
 		defer env.mu.Unlock()
 
-		batch := &fakeBatch{records: rs, pendingRounds: pendingRounds[rs[0].Offset]}
+		batch := &fakeBatch{records: rs, pendingRounds: pendingRounds[rs[0].Offset], release: release}
 		env.batches[rs[0].Offset] = batch
 		return batch
 	}
@@ -161,8 +172,9 @@ func TestPartitionConsumer(t *testing.T) {
 
 		env.consumer.enqueue(records(1, 2, 3))
 
-		assert.Eventually(t, func() bool { return len(env.client.commits()) == 1 }, time.Second, time.Millisecond)
-		assert.Equal(t, []int64{3}, env.client.commits())
+		// The records before the first pending one are committed while the others are retried.
+		assert.Eventually(t, func() bool { return len(env.client.commits()) == 3 }, time.Second, time.Millisecond)
+		assert.Equal(t, []int64{1, 2, 3}, env.client.commits())
 		assert.Equal(t, 3, env.batch(1).processed())
 		assert.Eventually(t, func() bool { return !env.client.isPaused() }, time.Second, time.Millisecond)
 	})
@@ -175,10 +187,10 @@ func TestPartitionConsumer(t *testing.T) {
 		env.consumer.enqueue(records(3, 4))
 
 		time.Sleep(30 * time.Millisecond)
-		assert.Empty(t, env.client.commits())
+		assert.Equal(t, []int64{1}, env.client.commits())
 
-		assert.Eventually(t, func() bool { return len(env.client.commits()) == 2 }, time.Second, time.Millisecond)
-		assert.Equal(t, []int64{2, 4}, env.client.commits())
+		assert.Eventually(t, func() bool { return len(env.client.commits()) == 3 }, time.Second, time.Millisecond)
+		assert.Equal(t, []int64{1, 2, 4}, env.client.commits())
 	})
 
 	t.Run("stops without committing when the partition is revoked while retrying", func(t *testing.T) {
@@ -194,12 +206,31 @@ func TestPartitionConsumer(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("the consumer did not stop during its backoff")
 		}
-		assert.Empty(t, env.client.commits())
+		// Only the record before the pending one is committed.
+		assert.Equal(t, []int64{1}, env.client.commits())
 		// A paused partition stays paused in the client, even once assigned again.
 		assert.False(t, env.client.isPaused())
 	})
 
-	t.Run("pauses the partition when batches pile up, without blocking the poll loop", func(t *testing.T) {
+	t.Run("pauses the partition while batches pile up", func(t *testing.T) {
+		release := make(chan struct{})
+		env := setupBlockingConsumer(t, nil, time.Millisecond, release)
+		t.Cleanup(func() { close(release) })
+
+		env.consumer.enqueue(records(1))
+		require.Eventually(t, func() bool { return env.batch(1) != nil }, time.Second, time.Millisecond)
+
+		env.consumer.enqueue(records(2))
+		assert.False(t, env.client.isPaused())
+
+		env.consumer.enqueue(records(3))
+		assert.True(t, env.client.isPaused())
+
+		release <- struct{}{}
+		assert.Eventually(t, func() bool { return !env.client.isPaused() }, time.Second, time.Millisecond)
+	})
+
+	t.Run("does not block the poll loop while a batch is retried", func(t *testing.T) {
 		env := setupConsumer(t, map[int64][]int{1: {1, 1, 1, 1, 1}}, 50*time.Millisecond)
 
 		env.consumer.enqueue(records(1))

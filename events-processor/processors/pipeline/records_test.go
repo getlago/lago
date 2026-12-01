@@ -16,8 +16,9 @@ import (
 )
 
 type testEvent struct {
-	ID         string    `json:"id"`
-	IngestedAt time.Time `json:"ingested_at"`
+	ID         string            `json:"id"`
+	IngestedAt time.Time         `json:"ingested_at"`
+	Properties map[string]string `json:"properties"`
 }
 
 func (e *testEvent) IngestedTime() time.Time {
@@ -118,6 +119,28 @@ func TestBatchProcess(t *testing.T) {
 		batch.Process(context.Background())
 
 		assert.Equal(t, []bool{false, true}, seen)
+	})
+
+	t.Run("starts each round again from the record", func(t *testing.T) {
+		var seen []string
+		process := func(_ context.Context, event *testEvent, _ *Progress) utils.AnyResult {
+			seen = append(seen, event.Properties["value"])
+			// As a custom expression does, enrichment writes its result into the properties.
+			event.Properties["value"] = event.Properties["value"] + "0"
+			if len(seen) == 1 {
+				return retryable("fetch_pay_in_advance_charge")
+			}
+			return utils.SuccessResult(true)
+		}
+		p := newTestPipeline(nil)
+		data, err := json.Marshal(testEvent{ID: "a", IngestedAt: now, Properties: map[string]string{"value": "3"}})
+		require.NoError(t, err)
+		batch := NewBatch([]*kgo.Record{{Value: data, Offset: 1}}, "test", process, p.deadLetter, time.Hour)
+
+		batch.Process(context.Background())
+		batch.Process(context.Background())
+
+		assert.Equal(t, []string{"3", "3"}, seen)
 	})
 
 	t.Run("sends a record older than the retry limit to the dead letter queue", func(t *testing.T) {

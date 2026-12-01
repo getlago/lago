@@ -122,6 +122,11 @@ func (b *Batch[E, P]) processOne(ctx context.Context, pending *pendingRecord[E])
 
 	if result.IsRetryable() && time.Since(event.IngestedTime()) < b.maxRetryAge {
 		pending.failure = result
+		// Enrichment writes into the event, such as a custom expression's result in its
+		// properties, so the next round starts again from the record.
+		// The record was decoded once already, so it decodes again.
+		pending.event = *new(E)
+		_ = json.Unmarshal(pending.record.Value, &pending.event)
 		return false
 	}
 

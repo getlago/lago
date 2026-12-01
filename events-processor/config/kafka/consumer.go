@@ -215,6 +215,7 @@ func (pc *PartitionConsumer) processRecordsAndCommit(ctx context.Context, record
 
 	batch := pc.newBatch(records)
 	backoff := pc.backoffMin
+	var committed *kgo.Record
 
 	for round := 1; ; round++ {
 		pending := batch.Process(context.Background())
@@ -224,6 +225,13 @@ func (pc *PartitionConsumer) processRecordsAndCommit(ctx context.Context, record
 
 		pc.setRetrying(true)
 		pc.logRetry(pending, round, backoff)
+
+		// The records before the first pending one are done: committing them keeps them from
+		// being processed again if the partition moves to another consumer during the retry.
+		if prefix := lastRecordBefore(records, pending.FirstOffset); prefix != nil && prefix != committed {
+			pc.commit(prefix)
+			committed = prefix
+		}
 
 		select {
 		case <-pc.quit:
@@ -236,14 +244,28 @@ func (pc *PartitionConsumer) processRecordsAndCommit(ctx context.Context, record
 		backoff = min(2*backoff, pc.backoffMax)
 	}
 
-	err := pc.client.CommitRecords(context.Background(), records[len(records)-1])
-	if err != nil {
-		pc.logger.Error(fmt.Sprintf("Error when committing offets to kafka. Error: %v topic: %s partition: %d offset: %d\n", err, pc.topic, pc.partition, records[len(records)-1].Offset+1))
-		utils.CaptureError(err)
-	}
-
+	pc.commit(records[len(records)-1])
 	pc.setRetrying(false)
 	return true
+}
+
+func (pc *PartitionConsumer) commit(record *kgo.Record) {
+	err := pc.client.CommitRecords(context.Background(), record)
+	if err != nil {
+		pc.logger.Error(fmt.Sprintf("Error when committing offets to kafka. Error: %v topic: %s partition: %d offset: %d\n", err, pc.topic, pc.partition, record.Offset+1))
+		utils.CaptureError(err)
+	}
+}
+
+// lastRecordBefore returns the record of the batch just before offset, or nil.
+func lastRecordBefore(records []*kgo.Record, offset int64) *kgo.Record {
+	var last *kgo.Record
+	for _, record := range records {
+		if record.Offset < offset && (last == nil || record.Offset > last.Offset) {
+			last = record
+		}
+	}
+	return last
 }
 
 // logRetry logs every round, and reports the batch to Sentry on its first round only, so that
