@@ -55,6 +55,9 @@ func (processor *ProductProcessor) processEvent(ctx context.Context, event *mode
 			return pipeline.FailedResult[*models.ProductEnrichedEvent](advanceResult, "fetch_advance_rate_card", "Error fetching advance rate card")
 		}
 		chargedInAdvance = advanceResult.Value()
+		if !chargedInAdvance {
+			progress.Mark(pipeline.StepChargedInAdvance)
+		}
 	}
 
 	err := progress.Run(pipeline.StepEnriched, func() error {

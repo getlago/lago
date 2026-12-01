@@ -85,11 +85,12 @@ func (processor *EventProcessor) processEvent(ctx context.Context, event *models
 		return pipeline.ProduceFailedResult[*models.EnrichedEvent](err, "produce_charged_in_advance_event", "Error producing charged in advance event")
 	}
 
-	err = progress.Run(pipeline.StepFlagged, func() error {
-		return processor.RefreshService.FlagSubscriptionRefresh(ctx, enrichedEvent).Error()
-	})
-	if err != nil {
-		return failedResult(utils.FailedBoolResult(err), "flag_subscription_refresh", "Error flagging subscription refresh")
+	if !progress.Done(pipeline.StepFlagged) {
+		flagResult := processor.RefreshService.FlagSubscriptionRefresh(ctx, enrichedEvent)
+		if flagResult.Failure() {
+			return failedResult(flagResult, "flag_subscription_refresh", "Error flagging subscription refresh")
+		}
+		progress.Mark(pipeline.StepFlagged)
 	}
 
 	return utils.SuccessResult(enrichedEvent)

@@ -172,6 +172,62 @@ func TestProcessEventProduceFailures(t *testing.T) {
 	}
 }
 
+func TestProcessEventAgain(t *testing.T) {
+	for _, mode := range testModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Run("produces only the charged in advance event when it failed", func(t *testing.T) {
+				env := setupTestEnvChargingInAdvance(t, mode.useCache)
+				defer env.Cleanup()
+
+				progress := &pipeline.Progress{}
+				event := buildEvent()
+
+				env.DataStore.SetBillableMetric(buildBillableMetric())
+				env.DataStore.ExpectAdvanceRateCard(true)
+				env.Producers.inAdvance.Fail = true
+
+				result := env.Processor.processEvent(context.Background(), &event, progress)
+				require.False(t, result.Success())
+
+				env.DataStore.SetBillableMetric(buildBillableMetric())
+				env.DataStore.ExpectAdvanceRateCard(true)
+				env.Producers.inAdvance.Fail = false
+
+				result = env.Processor.processEvent(context.Background(), &event, progress)
+
+				require.True(t, result.Success())
+				assert.Equal(t, 1, env.Producers.enriched.ExecutionCount)
+				assert.Equal(t, 2, env.Producers.inAdvance.ExecutionCount)
+			})
+
+			t.Run("does not look the rate cards up again once none was billed in advance", func(t *testing.T) {
+				env := setupTestEnvChargingInAdvance(t, mode.useCache)
+				defer env.Cleanup()
+
+				progress := &pipeline.Progress{}
+				event := buildEvent()
+
+				env.DataStore.SetBillableMetric(buildBillableMetric())
+				env.DataStore.ExpectAdvanceRateCard(false)
+				env.Producers.enriched.Fail = true
+
+				result := env.Processor.processEvent(context.Background(), &event, progress)
+				require.False(t, result.Success())
+
+				// No rate card lookup is expected: an unexpected query would fail the result.
+				env.DataStore.SetBillableMetric(buildBillableMetric())
+				env.Producers.enriched.Fail = false
+
+				result = env.Processor.processEvent(context.Background(), &event, progress)
+
+				require.True(t, result.Success())
+				assert.Equal(t, 2, env.Producers.enriched.ExecutionCount)
+				assert.Equal(t, 0, env.Producers.inAdvance.ExecutionCount)
+			})
+		})
+	}
+}
+
 func TestProcessEventsWhenTheEnrichedEventIsNotProduced(t *testing.T) {
 	env := setupTestEnv(t, true)
 	defer env.Cleanup()

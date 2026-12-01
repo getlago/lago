@@ -658,6 +658,31 @@ func TestProcessEventSteps(t *testing.T) {
 		assert.Equal(t, 2, testEnv.FlagStore.ExecutionCount)
 	})
 
+	t.Run("does not look the pay in advance charge up again once none was found", func(t *testing.T) {
+		testEnv, store, event := setupStepsTestEnv(t)
+		defer testEnv.Cleanup()
+
+		progress := &pipeline.Progress{}
+
+		expectEnrichmentLookups(store, event)
+		store.SetCharge(&models.Charge{ID: "ch123", PayInAdvance: false})
+		testEnv.FlagStore.ReturnedError = errors.New("redis unavailable")
+
+		result := testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+		require.False(t, result.Success())
+
+		// Only the enrichment lookups are expected: a charge lookup would fail the result.
+		expectEnrichmentLookups(store, event)
+		testEnv.FlagStore.ReturnedError = nil
+
+		result = testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+
+		require.True(t, result.Success())
+		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+		assert.Equal(t, 0, testEnv.Producers.inAdvanceProducer.ExecutionCount)
+		assert.Equal(t, 2, testEnv.FlagStore.ExecutionCount)
+	})
+
 	t.Run("stops when the enriched event is not produced", func(t *testing.T) {
 		testEnv, store, event := setupStepsTestEnv(t)
 		defer testEnv.Cleanup()
