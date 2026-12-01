@@ -228,16 +228,21 @@ func TestBatchProcessReportsFailures(t *testing.T) {
 		assert.Equal(t, "a", events()[0].Extra["event"].(testEvent).ID)
 	})
 
-	t.Run("does not report a record again when it goes to the dead letter queue after a retry", func(t *testing.T) {
+	t.Run("reports a record again when it fails another way", func(t *testing.T) {
 		events := captureSentryEvents(t)
-		failure := utils.FailedBoolResult(errors.New("not found")).NonRetryable()
-		p := newTestPipeline(map[string][]utils.Result[bool]{"a": {retryable("fetch_subscription"), failure}})
+		failure := utils.FailedBoolResult(errors.New("not found")).NonRetryable().AddErrorDetails("fetch_subscription", "Error")
+		p := newTestPipeline(map[string][]utils.Result[bool]{
+			"a": {retryable("fetch_subscription"), retryable("fetch_subscription"), failure},
+		})
 		batch := NewBatch([]*kgo.Record{record(t, 1, "a", now)}, "test", p.process, p.deadLetter, time.Hour)
 
-		batch.Process(context.Background())
-		batch.Process(context.Background())
+		for range 3 {
+			batch.Process(context.Background())
+		}
 
-		assert.Len(t, events(), 1)
+		// The retryable failure is reported once, then the one that sends the record to the dead letter queue.
+		require.Len(t, events(), 2)
+		assert.Equal(t, "not found", events()[1].Exception[0].Value)
 		assert.Equal(t, []string{"a"}, p.deadLetters)
 	})
 }

@@ -17,6 +17,7 @@ func TestRetryMaxAge(t *testing.T) {
 		{"reads a duration", "30m", 30 * time.Minute},
 		{"reads 0 as no retry", "0", 0},
 		{"falls back to the default on an invalid value", "twelve hours", 12 * time.Hour},
+		{"falls back to the default on a negative value", "-1h", 12 * time.Hour},
 	}
 
 	for _, test := range tests {

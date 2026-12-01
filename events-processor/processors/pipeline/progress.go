@@ -13,7 +13,18 @@ const (
 // it again after a failure only runs the steps that are still missing.
 // A record is processed by one goroutine at a time, so it needs no lock.
 type Progress struct {
-	done Step
+	done     Step
+	enriched any
+}
+
+// Enriched returns the enriched event kept once it was produced. A later round sends the next
+// steps from it, as enriching the record again could give another result.
+func (p *Progress) Enriched() any {
+	return p.enriched
+}
+
+func (p *Progress) KeepEnriched(event any) {
+	p.enriched = event
 }
 
 func (p *Progress) Done(step Step) bool {

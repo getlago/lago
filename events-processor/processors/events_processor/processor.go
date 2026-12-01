@@ -46,12 +46,15 @@ func (processor *EventProcessor) NewBatch(records []*kgo.Record, maxRetryAge tim
 // to undo. The enriched event is then produced before the messages that make the API compute usage
 // including it. progress skips the steps an earlier attempt of the record already went through.
 func (processor *EventProcessor) processEvent(ctx context.Context, event *models.Event, progress *pipeline.Progress) utils.Result[*models.EnrichedEvent] {
-	enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
-	if enrichedEventResult.Failure() {
-		return failedResult(enrichedEventResult, enrichedEventResult.ErrorCode(), enrichedEventResult.ErrorMessage())
+	enrichedEvent, produced := progress.Enriched().(*models.EnrichedEvent)
+	if !produced {
+		enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
+		if enrichedEventResult.Failure() {
+			return failedResult(enrichedEventResult, enrichedEventResult.ErrorCode(), enrichedEventResult.ErrorMessage())
+		}
+		enrichedEvent = enrichedEventResult.Value()
 	}
 
-	enrichedEvent := enrichedEventResult.Value()
 	notifiesAPI := enrichedEvent.Subscription != nil && event.NotAPIPostProcessed()
 
 	if notifiesAPI && !progress.Done(pipeline.StepChargedInAdvance) {
@@ -69,6 +72,7 @@ func (processor *EventProcessor) processEvent(ctx context.Context, event *models
 		if err := processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent); err != nil {
 			return err
 		}
+		progress.KeepEnriched(enrichedEvent)
 
 		// Reporting values must never delay the event, so it runs in the background.
 		go processor.AttributionValuesService.ReportAttributionValues(ctx, enrichedEvent)

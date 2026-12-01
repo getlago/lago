@@ -72,7 +72,7 @@ func retryMaxAge() time.Duration {
 	}
 
 	maxAge, err := time.ParseDuration(value)
-	if err != nil {
+	if err != nil || maxAge < 0 {
 		slog.Warn(
 			"Invalid retry max age, using the default",
 			slog.String("variable", envLagoEventsProcessorRetryMaxAge),

@@ -20,7 +20,8 @@ const (
 	retryBackoffMax = 30 * time.Second
 
 	// Pausing drops the records the client already fetched for the partition, which it then
-	// fetches again: a busy partition keeps one batch waiting before it is paused.
+	// fetches again: a busy partition keeps one batch waiting before it is paused, and resumes
+	// only once no batch is waiting, so that a partition catching up is not paused on every batch.
 	maxWaitingBatches = 1
 )
 
@@ -180,7 +181,16 @@ func (pc *PartitionConsumer) setRetrying(retrying bool) {
 // updatePauseLocked pauses the partition's fetches while a batch is retried or batches pile up.
 // Paused fetches keep their position: the client fetches the same records once resumed.
 func (pc *PartitionConsumer) updatePauseLocked() {
-	pause := pc.retrying || len(pc.queue) > maxWaitingBatches
+	var pause bool
+	switch {
+	case pc.retrying:
+		pause = true
+	case pc.paused:
+		pause = len(pc.queue) > 0
+	default:
+		pause = len(pc.queue) > maxWaitingBatches
+	}
+
 	if pause == pc.paused {
 		return
 	}
@@ -208,17 +218,12 @@ func (pc *PartitionConsumer) closeQuitChannel() {
 // It returns false, without committing, when the consumer must stop while records are pending:
 // the next owner of the partition processes the batch again from the last commit.
 func (pc *PartitionConsumer) processRecordsAndCommit(ctx context.Context, records []*kgo.Record) bool {
-	span := tracing.StartSpan(context.Background(), "Consumer.Consume")
-	defer span.End()
-
-	span.SetAttribute("records.length", len(records))
-
 	batch := pc.newBatch(records)
 	backoff := pc.backoffMin
 	var committed *kgo.Record
 
 	for round := 1; ; round++ {
-		pending := batch.Process(context.Background())
+		pending := pc.processRound(batch, len(records), round)
 		if pending.Count == 0 {
 			break
 		}
@@ -247,6 +252,17 @@ func (pc *PartitionConsumer) processRecordsAndCommit(ctx context.Context, record
 	pc.commit(records[len(records)-1])
 	pc.setRetrying(false)
 	return true
+}
+
+// processRound traces each round on its own, as a batch can be retried for hours.
+func (pc *PartitionConsumer) processRound(batch RecordBatch, length int, round int) PendingRecords {
+	span := tracing.StartSpan(context.Background(), "Consumer.Consume")
+	defer span.End()
+
+	span.SetAttribute("records.length", length)
+	span.SetAttribute("round", round)
+
+	return batch.Process(span.GetContext())
 }
 
 func (pc *PartitionConsumer) commit(record *kgo.Record) {

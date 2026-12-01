@@ -35,7 +35,13 @@ type pendingRecord[E any] struct {
 	event    E
 	progress Progress
 	failure  utils.AnyResult
-	reported bool
+	reported *failureKind
+}
+
+// failureKind tells apart the failures of a record that are reported separately.
+type failureKind struct {
+	code      string
+	retryable bool
 }
 
 // NewBatch decodes the records. A record that fails with a retryable error stays pending, with
@@ -121,9 +127,10 @@ func (b *Batch[E, P]) processOne(ctx context.Context, pending *pendingRecord[E])
 		return true
 	}
 
-	// A record is reported on its first failure only, not on every round it is retried.
-	if !pending.reported {
-		pending.reported = true
+	// A record is reported on its first failure, then only when it fails another way.
+	kind := failureKind{code: result.ErrorCode(), retryable: result.IsRetryable()}
+	if pending.reported == nil || *pending.reported != kind {
+		pending.reported = &kind
 		reportFailure(result, pending.event)
 	}
 

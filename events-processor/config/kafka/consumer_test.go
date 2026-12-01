@@ -180,15 +180,23 @@ func TestPartitionConsumer(t *testing.T) {
 	})
 
 	t.Run("does not commit a later batch before the retried one is processed", func(t *testing.T) {
-		env := setupConsumer(t, map[int64][]int{1: {1, 1, 1}}, 20*time.Millisecond)
+		release := make(chan struct{})
+		env := setupBlockingConsumer(t, map[int64][]int{1: {1, 1, 1}}, time.Millisecond, release)
+		t.Cleanup(func() { close(release) })
 
 		env.consumer.enqueue(records(1, 2))
+		release <- struct{}{}
 		require.Eventually(t, func() bool { return env.client.isPaused() }, time.Second, time.Millisecond)
 		env.consumer.enqueue(records(3, 4))
 
-		time.Sleep(30 * time.Millisecond)
+		// The third round has started, so the first two have returned their pending record.
+		release <- struct{}{}
+		release <- struct{}{}
 		assert.Equal(t, []int64{1}, env.client.commits())
 
+		// The fourth round succeeds, then the next batch is processed.
+		release <- struct{}{}
+		release <- struct{}{}
 		assert.Eventually(t, func() bool { return len(env.client.commits()) == 3 }, time.Second, time.Millisecond)
 		assert.Equal(t, []int64{1, 2, 4}, env.client.commits())
 	})
@@ -208,7 +216,7 @@ func TestPartitionConsumer(t *testing.T) {
 		}
 		// Only the record before the pending one is committed.
 		assert.Equal(t, []int64{1}, env.client.commits())
-		// A paused partition stays paused in the client, even once assigned again.
+		// The partition is resumed on exit, since a paused partition would stay paused once assigned again.
 		assert.False(t, env.client.isPaused())
 	})
 
@@ -226,8 +234,15 @@ func TestPartitionConsumer(t *testing.T) {
 		env.consumer.enqueue(records(3))
 		assert.True(t, env.client.isPaused())
 
+		// The partition stays paused while a batch is waiting, and resumes once none is.
 		release <- struct{}{}
-		assert.Eventually(t, func() bool { return !env.client.isPaused() }, time.Second, time.Millisecond)
+		require.Eventually(t, func() bool { return env.batch(2) != nil }, time.Second, time.Millisecond)
+		assert.True(t, env.client.isPaused())
+
+		release <- struct{}{}
+		require.Eventually(t, func() bool { return env.batch(3) != nil }, time.Second, time.Millisecond)
+		assert.False(t, env.client.isPaused())
+		assert.Equal(t, 1, env.client.pauses)
 	})
 
 	t.Run("does not block the poll loop while a batch is retried", func(t *testing.T) {

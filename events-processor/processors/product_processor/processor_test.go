@@ -190,7 +190,7 @@ func TestProcessEventAgain(t *testing.T) {
 				result := env.Processor.processEvent(context.Background(), &event, progress)
 				require.False(t, result.Success())
 
-				env.DataStore.SetBillableMetric(buildBillableMetric())
+				// The enriched event is reused: only the rate card is looked up again.
 				env.DataStore.ExpectAdvanceRateCard(true)
 				env.Producers.inAdvance.Fail = false
 
