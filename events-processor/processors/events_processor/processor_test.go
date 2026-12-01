@@ -759,10 +759,10 @@ func TestProcessEventsWhenTheEnrichedEventIsNotProduced(t *testing.T) {
 	require.NoError(t, err)
 	records := []*kgo.Record{{Value: data, Offset: 1}}
 
-	processed := testEnv.EventProcessor.ProcessEvents(context.Background(), records)
+	pending := testEnv.EventProcessor.NewBatch(records, time.Hour).Process(context.Background())
 
-	// The record goes to the dead letter queue once and is committed.
-	assert.Equal(t, records, processed)
+	// The record goes to the dead letter queue once, and is not retried.
+	assert.Equal(t, 0, pending.Count)
 	assert.Equal(t, 1, testEnv.Producers.deadLetterProducer.ExecutionCount)
 
 	var deadLetter map[string]any

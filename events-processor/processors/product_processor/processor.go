@@ -2,9 +2,11 @@ package product_processor
 
 import (
 	"context"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/getlago/lago/events-processor/config/kafka"
 	"github.com/getlago/lago/events-processor/models"
 	"github.com/getlago/lago/events-processor/processors/pipeline"
 	"github.com/getlago/lago/events-processor/utils"
@@ -24,15 +26,17 @@ func NewProductProcessor(enrichmentService *EnrichmentService, producerService *
 	}
 }
 
-func (processor *ProductProcessor) ProcessEvents(ctx context.Context, records []*kgo.Record) []*kgo.Record {
-	return pipeline.ProcessRecords(
-		ctx,
+// NewBatch prepares the records of one poll. A record failing with a retryable error is
+// retried until it is older than maxRetryAge.
+func (processor *ProductProcessor) NewBatch(records []*kgo.Record, maxRetryAge time.Duration) kafka.RecordBatch {
+	return pipeline.NewBatch(
 		records,
 		"ProductProcess.ProcessEvents",
 		func(ctx context.Context, event *models.ProductEvent, progress *pipeline.Progress) utils.AnyResult {
 			return processor.processEvent(ctx, event, progress)
 		},
 		processor.ProducerService.ProduceToDeadLetterQueue,
+		maxRetryAge,
 	)
 }
 

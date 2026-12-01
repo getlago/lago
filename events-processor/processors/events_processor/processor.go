@@ -2,9 +2,11 @@ package events_processor
 
 import (
 	"context"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/getlago/lago/events-processor/config/kafka"
 	"github.com/getlago/lago/events-processor/models"
 	"github.com/getlago/lago/events-processor/processors/pipeline"
 	"github.com/getlago/lago/events-processor/utils"
@@ -26,15 +28,17 @@ func NewEventProcessor(enrichmentService *EventEnrichmentService, producerServic
 	}
 }
 
-func (processor *EventProcessor) ProcessEvents(ctx context.Context, records []*kgo.Record) []*kgo.Record {
-	return pipeline.ProcessRecords(
-		ctx,
+// NewBatch prepares the records of one poll. A record failing with a retryable error is
+// retried until it is older than maxRetryAge.
+func (processor *EventProcessor) NewBatch(records []*kgo.Record, maxRetryAge time.Duration) kafka.RecordBatch {
+	return pipeline.NewBatch(
 		records,
 		"PostProcess.ProcessEvents",
 		func(ctx context.Context, event *models.Event, progress *pipeline.Progress) utils.AnyResult {
 			return processor.processEvent(ctx, event, progress)
 		},
 		processor.ProducerService.ProduceToDeadLetterQueue,
+		maxRetryAge,
 	)
 }
 
