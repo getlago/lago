@@ -22,6 +22,15 @@ func NewProducer[E any](deadLetterProducer kafka.MessageProducer) Producer[E] {
 	return Producer[E]{deadLetterProducer: deadLetterProducer}
 }
 
+// pushError is a message the Kafka client could not push. The Kafka producer already reports it to Sentry.
+type pushError struct {
+	topic string
+}
+
+func (e pushError) Error() string {
+	return fmt.Sprintf("failed to push to %s topic", e.topic)
+}
+
 // Produce pushes the event to the topic of producer. A failed push is returned to the caller,
 // which stops processing the record so that the pipeline sends it to the dead letter queue once.
 func (p Producer[E]) Produce(context context.Context, event any, msgKey string, producer kafka.MessageProducer) error {
@@ -36,7 +45,7 @@ func (p Producer[E]) Produce(context context.Context, event any, msgKey string, 
 	})
 
 	if !pushed {
-		return fmt.Errorf("failed to push to %s topic", producer.GetTopic())
+		return pushError{topic: producer.GetTopic()}
 	}
 
 	return nil
