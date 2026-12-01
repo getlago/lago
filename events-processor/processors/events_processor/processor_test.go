@@ -743,6 +743,7 @@ func TestProcessEventSteps(t *testing.T) {
 		assert.False(t, result.IsRetryable())
 		assert.Equal(t, "produce_charged_in_advance_event", result.ErrorCode())
 		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+		assert.Equal(t, 2, testEnv.Producers.inAdvanceProducer.ExecutionCount)
 		assert.Equal(t, 2, testEnv.FlagStore.ExecutionCount)
 	})
 }

@@ -87,7 +87,7 @@ func (processor *EventProcessor) processEvent(ctx context.Context, event *models
 	})
 
 	// The enriched event is produced, so its usage is flagged even when its charged in advance
-	// event is not. A failed flag is returned first: it is retried, the failed push is not.
+	// event is not. A failed flag is returned first, so the record is retried with its push.
 	if !progress.Done(pipeline.StepFlagged) {
 		flagResult := processor.RefreshService.FlagSubscriptionRefresh(ctx, enrichedEvent)
 		if flagResult.Failure() {
