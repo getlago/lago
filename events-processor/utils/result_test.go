@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -133,4 +134,25 @@ func TestNonRetryable(t *testing.T) {
 	assert.True(t, failedResult.IsRetryable())
 	assert.False(t, failedResult.NonRetryable().Retryable)
 	assert.False(t, failedResult.NonRetryable().IsRetryable())
+}
+
+func TestFailedResultRetryable(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		retryable bool
+	}{
+		{"retries an error that is not from Postgres", fmt.Errorf("connection refused"), true},
+		{"retries a Postgres connection error", &pgconn.PgError{Code: "08006"}, true},
+		{"retries a Postgres error on a missing column", &pgconn.PgError{Code: "42703"}, true},
+		{"does not retry a Postgres data exception", &pgconn.PgError{Code: "22021"}, false},
+		{"does not retry a wrapped Postgres integrity violation", fmt.Errorf("query: %w", &pgconn.PgError{Code: "23505"}), false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.retryable, FailedResult[string](test.err).IsRetryable())
+			assert.Equal(t, test.retryable, FailedBoolResult(test.err).IsRetryable())
+		})
+	}
 }
