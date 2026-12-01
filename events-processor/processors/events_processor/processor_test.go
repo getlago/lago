@@ -701,7 +701,7 @@ func TestProcessEventSteps(t *testing.T) {
 		assert.Equal(t, 0, testEnv.Producers.deadLetterProducer.ExecutionCount)
 	})
 
-	t.Run("does not flag the subscription when the charged in advance event is not produced", func(t *testing.T) {
+	t.Run("flags the subscription when the charged in advance event is not produced", func(t *testing.T) {
 		testEnv, store, event := setupStepsTestEnv(t)
 		defer testEnv.Cleanup()
 
@@ -715,7 +715,35 @@ func TestProcessEventSteps(t *testing.T) {
 		assert.False(t, result.IsRetryable())
 		assert.Equal(t, "produce_charged_in_advance_event", result.ErrorCode())
 		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
-		assert.Equal(t, 0, testEnv.FlagStore.ExecutionCount)
+		assert.Equal(t, 1, testEnv.FlagStore.ExecutionCount)
+	})
+
+	t.Run("retries the flag before reporting the charged in advance event that is not produced", func(t *testing.T) {
+		testEnv, store, event := setupStepsTestEnv(t)
+		defer testEnv.Cleanup()
+
+		progress := &pipeline.Progress{}
+
+		expectEnrichmentLookups(store, event)
+		expectPayInAdvanceCharge(store, event)
+		testEnv.Producers.inAdvanceProducer.Fail = true
+		testEnv.FlagStore.ReturnedError = errors.New("redis unavailable")
+
+		result := testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+
+		assert.True(t, result.IsRetryable())
+		assert.Equal(t, "flag_subscription_refresh", result.ErrorCode())
+
+		expectEnrichmentLookups(store, event)
+		expectPayInAdvanceCharge(store, event)
+		testEnv.FlagStore.ReturnedError = nil
+
+		result = testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+
+		assert.False(t, result.IsRetryable())
+		assert.Equal(t, "produce_charged_in_advance_event", result.ErrorCode())
+		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+		assert.Equal(t, 2, testEnv.FlagStore.ExecutionCount)
 	})
 }
 

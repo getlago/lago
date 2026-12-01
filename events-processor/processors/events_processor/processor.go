@@ -78,19 +78,22 @@ func (processor *EventProcessor) processEvent(ctx context.Context, event *models
 		return utils.SuccessResult(enrichedEvent)
 	}
 
-	err = progress.Run(pipeline.StepChargedInAdvance, func() error {
+	inAdvanceErr := progress.Run(pipeline.StepChargedInAdvance, func() error {
 		return processor.ProducerService.ProduceChargedInAdvanceEvent(ctx, enrichedEvent)
 	})
-	if err != nil {
-		return pipeline.ProduceFailedResult[*models.EnrichedEvent](err, "produce_charged_in_advance_event", "Error producing charged in advance event")
-	}
 
+	// The enriched event is produced, so its usage is flagged even when its charged in advance
+	// event is not. A failed flag is returned first: it is retried, the failed push is not.
 	if !progress.Done(pipeline.StepFlagged) {
 		flagResult := processor.RefreshService.FlagSubscriptionRefresh(ctx, enrichedEvent)
 		if flagResult.Failure() {
 			return failedResult(flagResult, "flag_subscription_refresh", "Error flagging subscription refresh")
 		}
 		progress.Mark(pipeline.StepFlagged)
+	}
+
+	if inAdvanceErr != nil {
+		return pipeline.ProduceFailedResult[*models.EnrichedEvent](inAdvanceErr, "produce_charged_in_advance_event", "Error producing charged in advance event")
 	}
 
 	return utils.SuccessResult(enrichedEvent)
