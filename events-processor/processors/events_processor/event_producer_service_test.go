@@ -42,7 +42,9 @@ func TestProduceEnrichedEvent(t *testing.T) {
 		TransactionID:          "transaction_id",
 	}
 
-	producerService.ProduceEnrichedEvent(context.Background(), &event)
+	err := producerService.ProduceEnrichedEvent(context.Background(), &event)
+
+	assert.NoError(t, err)
 
 	assert.Equal(t, 1, enrichedProducer.ExecutionCount)
 	assert.Equal(
@@ -65,7 +67,9 @@ func TestProduceChargedInAdvanceEvent(t *testing.T) {
 		TransactionID:          "transaction_id",
 	}
 
-	producerService.ProduceChargedInAdvanceEvent(context.Background(), &event)
+	err := producerService.ProduceChargedInAdvanceEvent(context.Background(), &event)
+
+	assert.NoError(t, err)
 
 	assert.Equal(t, 1, inAdvanceProducer.ExecutionCount)
 	assert.Equal(

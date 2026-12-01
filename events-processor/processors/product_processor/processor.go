@@ -29,8 +29,8 @@ func (processor *ProductProcessor) ProcessEvents(ctx context.Context, records []
 		ctx,
 		records,
 		"ProductProcess.ProcessEvents",
-		func(ctx context.Context, event *models.ProductEvent) utils.AnyResult {
-			return processor.processEvent(ctx, event)
+		func(ctx context.Context, event *models.ProductEvent, progress *pipeline.Progress) utils.AnyResult {
+			return processor.processEvent(ctx, event, progress)
 		},
 		processor.ProducerService.ProduceToDeadLetterQueue,
 	)
@@ -38,7 +38,8 @@ func (processor *ProductProcessor) ProcessEvents(ctx context.Context, records []
 
 // processEvent writes the enriched event, and also sends it to the in advance topic
 // when its contract bills the metric in advance. The API then picks the rate card.
-func (processor *ProductProcessor) processEvent(ctx context.Context, event *models.ProductEvent) utils.Result[*models.ProductEnrichedEvent] {
+// progress skips the steps an earlier attempt of the record already went through.
+func (processor *ProductProcessor) processEvent(ctx context.Context, event *models.ProductEvent, progress *pipeline.Progress) utils.Result[*models.ProductEnrichedEvent] {
 	enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
 	if enrichedEventResult.Failure() {
 		return enrichedEventResult
@@ -46,10 +47,9 @@ func (processor *ProductProcessor) processEvent(ctx context.Context, event *mode
 
 	enrichedEvent := enrichedEventResult.Value()
 
-	// Looked up before anything is produced: a failure is retried, and the retry
-	// must not write the enriched event a second time.
+	// Looked up before anything is produced, so that a failed lookup leaves nothing to undo.
 	chargedInAdvance := false
-	if processor.ProducerService.ChargesInAdvance() && event.NotAPIPostProcessed() {
+	if processor.ProducerService.ChargesInAdvance() && event.NotAPIPostProcessed() && !progress.Done(pipeline.StepChargedInAdvance) {
 		advanceResult := processor.EnrichmentService.HasAdvanceRateCard(enrichedEvent)
 		if advanceResult.Failure() {
 			return pipeline.FailedResult[*models.ProductEnrichedEvent](advanceResult, "fetch_advance_rate_card", "Error fetching advance rate card")
@@ -57,9 +57,22 @@ func (processor *ProductProcessor) processEvent(ctx context.Context, event *mode
 		chargedInAdvance = advanceResult.Value()
 	}
 
-	processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent)
-	if chargedInAdvance {
-		processor.ProducerService.ProduceChargedInAdvanceEvent(ctx, enrichedEvent)
+	err := progress.Run(pipeline.StepEnriched, func() error {
+		return processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent)
+	})
+	if err != nil {
+		return pipeline.ProduceFailedResult[*models.ProductEnrichedEvent](err, "produce_enriched_event", "Error producing enriched event")
+	}
+
+	if !chargedInAdvance {
+		return enrichedEventResult
+	}
+
+	err = progress.Run(pipeline.StepChargedInAdvance, func() error {
+		return processor.ProducerService.ProduceChargedInAdvanceEvent(ctx, enrichedEvent)
+	})
+	if err != nil {
+		return pipeline.ProduceFailedResult[*models.ProductEnrichedEvent](err, "produce_charged_in_advance_event", "Error producing charged in advance event")
 	}
 
 	return enrichedEventResult

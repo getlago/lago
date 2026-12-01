@@ -12,8 +12,8 @@ import (
 	"github.com/getlago/lago/events-processor/utils"
 )
 
-// Producer pushes messages to a topic and sends the events it fails to push
-// to the dead letter queue. E is the raw event of the pipeline.
+// Producer pushes messages to a topic and to the dead letter queue.
+// E is the raw event of the pipeline.
 type Producer[E any] struct {
 	deadLetterProducer kafka.MessageProducer
 }
@@ -22,7 +22,9 @@ func NewProducer[E any](deadLetterProducer kafka.MessageProducer) Producer[E] {
 	return Producer[E]{deadLetterProducer: deadLetterProducer}
 }
 
-func (p Producer[E]) Produce(context context.Context, event any, initialEvent *E, msgKey string, producer kafka.MessageProducer) error {
+// Produce pushes the event to the topic of producer. A failed push is returned to the caller,
+// which stops processing the record so that the pipeline sends it to the dead letter queue once.
+func (p Producer[E]) Produce(context context.Context, event any, msgKey string, producer kafka.MessageProducer) error {
 	eventJson, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -34,7 +36,7 @@ func (p Producer[E]) Produce(context context.Context, event any, initialEvent *E
 	})
 
 	if !pushed {
-		p.ProduceToDeadLetterQueue(context, *initialEvent, utils.FailedBoolResult(fmt.Errorf("failed to push to %s topic", producer.GetTopic())))
+		return fmt.Errorf("failed to push to %s topic", producer.GetTopic())
 	}
 
 	return nil
