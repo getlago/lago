@@ -24,7 +24,7 @@
 # reproducible. Renovate (getlago/lago-packages renovate/lago-bases) moves tag
 # and digest together when a newer base is published; the base refresh
 # rebuilds deployed tags with a newer RUNTIME_IMAGE in between.
-ARG BUILD_IMAGE=ghcr.io/getlago/connectors-build:20261130-r2694@sha256:b66012279a97c03a448b155608f50bd62167c375c727cfd3e0d1835cb924d537
+ARG BUILD_IMAGE=ghcr.io/getlago/connectors-build:20261201-r2750@sha256:dae3563c4d0fe731abe92c21b4068ae68d78a585d3367a3eeea0ab53b80b54c8
 ARG RUNTIME_IMAGE=ghcr.io/getlago/connectors-base:20261124-r2333@sha256:875a69e9824e30c3d0f46c4c7b97da40e8c959705ae75b46d53be314d291fb62
 
 # go.mod pins Redpanda Connect and its modules; Renovate bumps them. Lint the
