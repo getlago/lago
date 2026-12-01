@@ -15,7 +15,8 @@ import (
 )
 
 // ProcessRecords processes a batch concurrently and returns the records to commit.
-// E is the raw event a pipeline decodes each record into.
+// E is the raw event a pipeline decodes each record into. process gets the record's
+// progress, to skip the steps an earlier attempt already went through.
 func ProcessRecords[E any, P interface {
 	*E
 	IngestedTime() time.Time
@@ -23,7 +24,7 @@ func ProcessRecords[E any, P interface {
 	ctx context.Context,
 	records []*kgo.Record,
 	spanName string,
-	process func(context.Context, P) utils.AnyResult,
+	process func(context.Context, P, *Progress) utils.AnyResult,
 	deadLetter func(context.Context, E, utils.AnyResult),
 ) []*kgo.Record {
 	span := tracing.StartSpan(ctx, spanName)
@@ -55,7 +56,7 @@ func ProcessRecords[E any, P interface {
 					return
 				}
 
-				result := process(ctx, P(&event))
+				result := process(ctx, P(&event), &Progress{})
 				if result.Failure() {
 					slog.Error(
 						result.ErrorMessage(),

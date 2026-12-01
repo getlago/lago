@@ -2,16 +2,20 @@ package events_processor
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"gorm.io/gorm"
 
 	"github.com/getlago/lago/events-processor/cache"
 	"github.com/getlago/lago/events-processor/models"
+	"github.com/getlago/lago/events-processor/processors/pipeline"
 	"github.com/getlago/lago/events-processor/utils"
 
 	"github.com/getlago/lago/events-processor/tests"
@@ -140,6 +144,10 @@ func (s *MockDataStore) ExpectSubscriptionError() {
 	s.mock.SQLMock.ExpectQuery(".* FROM \"subscriptions\"").WillReturnError(gorm.ErrNotImplemented)
 }
 
+func (s *MockDataStore) ExpectChargeError() {
+	s.mock.SQLMock.ExpectQuery(".* FROM \"charges\".*").WillReturnError(gorm.ErrInvalidDB)
+}
+
 func (s *MockDataStore) ExpectBillableMetricNotFound() {
 	s.mock.SQLMock.ExpectQuery(".*").WillReturnError(gorm.ErrRecordNotFound)
 }
@@ -220,7 +228,7 @@ func TestProcessEvent(t *testing.T) {
 					Timestamp:              1741007009,
 				}
 
-				result := testEnv.EventProcessor.processEvent(context.Background(), &event)
+				result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
 				assert.False(t, result.Success())
 				assert.Equal(t, "fetch_billable_metric", result.ErrorCode())
 			})
@@ -270,14 +278,13 @@ func TestProcessEvent(t *testing.T) {
 			}
 			testEnv.DataStore.SetCharge(charge)
 
-			result := testEnv.EventProcessor.processEvent(context.Background(), &event)
+			result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
 
 			assert.True(t, result.Success())
 			assert.Equal(t, "12.0", *result.Value().Value)
 			assert.Equal(t, "sum", result.Value().AggregationType)
 			assert.Equal(t, "sub123", result.Value().SubscriptionID)
 
-			time.Sleep(50 * time.Millisecond)
 			assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
 			// The event was already post processed on API, no pay in advance production
 			assert.Equal(t, 0, testEnv.Producers.inAdvanceProducer.ExecutionCount)
@@ -320,7 +327,7 @@ func TestProcessEvent(t *testing.T) {
 				&models.UsageAttributionType{Code: "user", AttributionKeys: utils.StringArray{"user_id"}},
 			)
 
-			result := testEnv.EventProcessor.processEvent(context.Background(), &event)
+			result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
 			require.True(t, result.Success())
 
 			assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
@@ -368,7 +375,7 @@ func TestProcessEvent(t *testing.T) {
 			testEnv.DataStore.SetBillableMetric(&bm)
 
 			ctx := context.Background()
-			result := testEnv.EventProcessor.processEvent(ctx, &event)
+			result := testEnv.EventProcessor.processEvent(ctx, &event, &pipeline.Progress{})
 			assert.False(t, result.Success())
 			assert.Contains(t, result.ErrorMsg(), "unsupported timestamp \"2025-03-06 12:00:00\": not a Unix timestamp")
 			assert.Contains(t, result.ErrorMsg(), "or RFC3339")
@@ -401,7 +408,7 @@ func TestProcessEvent(t *testing.T) {
 			testEnv.DataStore.SetBillableMetric(&bm)
 			testEnv.DataStore.ExpectSubscriptionNotFound()
 
-			result := testEnv.EventProcessor.processEvent(context.Background(), &event)
+			result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
 			assert.True(t, result.Success())
 		})
 
@@ -438,7 +445,7 @@ func TestProcessEvent(t *testing.T) {
 			testEnv.DataStore.SetSubscription(&sub)
 
 			ctx := context.Background()
-			result := testEnv.EventProcessor.processEvent(ctx, &event)
+			result := testEnv.EventProcessor.processEvent(ctx, &event, &pipeline.Progress{})
 			assert.False(t, result.Success())
 			assert.Contains(t, result.ErrorMsg(), "failed to evaluate expr: round(event.properties.value)")
 			assert.Equal(t, "evaluate_expression", result.ErrorCode())
@@ -493,13 +500,10 @@ func TestProcessEvent(t *testing.T) {
 			}
 			testEnv.DataStore.SetCharge(charge)
 
-			result := testEnv.EventProcessor.processEvent(context.Background(), &event)
+			result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
 			assert.True(t, result.Success())
 			assert.Equal(t, "12", *result.Value().Value)
 
-			// Give some time to the go routine to complete
-			// TODO: Improve this by using channels in the producers methods
-			time.Sleep(50 * time.Millisecond)
 			assert.Equal(t, 1, testEnv.Producers.inAdvanceProducer.ExecutionCount)
 			assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
 
@@ -544,19 +548,224 @@ func TestProcessEvent(t *testing.T) {
 			}
 			testEnv.DataStore.SetSubscription(&sub)
 
-			result := testEnv.EventProcessor.processEvent(context.Background(), &event)
+			result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
 			assert.True(t, result.Success())
 			assert.Equal(t, "12.0", *result.Value().Value)
 			assert.Equal(t, "sum", result.Value().AggregationType)
 			assert.Equal(t, "sub123", result.Value().SubscriptionID)
 			assert.Equal(t, "plan123", result.Value().PlanID)
 
-			// Give some time to the go routine to complete
-			// TODO: Improve this by using channels in the producers methods
-			time.Sleep(50 * time.Millisecond)
 			assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
 			assert.Equal(t, 0, testEnv.Producers.inAdvanceProducer.ExecutionCount)
 		})
 
 	}
+}
+
+// setupStepsTestEnv runs the processor on the database, which answers each lookup in order,
+// and registers the lookups of one attempt on an event charged in advance.
+func setupStepsTestEnv(t *testing.T) (*ProcessorTestEnv, *MockDataStore, models.Event) {
+	testEnv := setupProcessorTestEnv(t, false)
+	store := testEnv.DataStore.(*MockDataStore)
+
+	event := models.Event{
+		IngestedAt:             utils.CustomTime(time.Now().UTC()),
+		OrganizationID:         "1a901a90-1a90-1a90-1a90-1a901a901a90",
+		ExternalSubscriptionID: "sub_id",
+		TransactionID:          "tx_1",
+		Code:                   "api_calls",
+		Timestamp:              1741007009,
+		Properties:             map[string]any{"api_requests": "12.0"},
+		Source:                 "SQS",
+	}
+
+	return testEnv, store, event
+}
+
+func expectEnrichmentLookups(store *MockDataStore, event models.Event) {
+	store.SetBillableMetric(&models.BillableMetric{
+		ID:              "bm123",
+		OrganizationID:  event.OrganizationID,
+		Code:            event.Code,
+		AggregationType: models.AggregationTypeSum,
+		FieldName:       "api_requests",
+		CreatedAt:       utils.NowNullTime(),
+		UpdatedAt:       utils.NowNullTime(),
+	})
+	store.SetSubscription(&models.Subscription{
+		ID:             "sub123",
+		OrganizationID: &event.OrganizationID,
+		ExternalID:     event.ExternalSubscriptionID,
+		PlanID:         "plan123",
+		StartedAt:      utils.NewNullTime(time.Unix(1700000000, 0)),
+	})
+}
+
+func expectPayInAdvanceCharge(store *MockDataStore, event models.Event) {
+	store.SetCharge(&models.Charge{
+		ID:               "ch123",
+		OrganizationID:   event.OrganizationID,
+		PlanID:           "plan123",
+		BillableMetricID: "bm123",
+		PayInAdvance:     true,
+		UpdatedAt:        utils.NowNullTime(),
+	})
+}
+
+func TestProcessEventSteps(t *testing.T) {
+	t.Run("produces nothing when the pay in advance lookup fails", func(t *testing.T) {
+		testEnv, store, event := setupStepsTestEnv(t)
+		defer testEnv.Cleanup()
+
+		expectEnrichmentLookups(store, event)
+		store.ExpectChargeError()
+
+		result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
+
+		assert.False(t, result.Success())
+		assert.True(t, result.IsRetryable())
+		assert.Equal(t, "fetch_pay_in_advance_charge", result.ErrorCode())
+		assert.Equal(t, 0, testEnv.Producers.enrichedProducer.ExecutionCount)
+		assert.Equal(t, 0, testEnv.Producers.inAdvanceProducer.ExecutionCount)
+		assert.Equal(t, 0, testEnv.FlagStore.ExecutionCount)
+	})
+
+	t.Run("runs only the flag again when the flag failed", func(t *testing.T) {
+		testEnv, store, event := setupStepsTestEnv(t)
+		defer testEnv.Cleanup()
+
+		progress := &pipeline.Progress{}
+
+		expectEnrichmentLookups(store, event)
+		expectPayInAdvanceCharge(store, event)
+		testEnv.FlagStore.ReturnedError = errors.New("redis unavailable")
+
+		result := testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+
+		assert.False(t, result.Success())
+		assert.True(t, result.IsRetryable())
+		assert.Equal(t, "flag_subscription_refresh", result.ErrorCode())
+
+		// The pay in advance charge is not looked up again: its message is already produced.
+		expectEnrichmentLookups(store, event)
+		testEnv.FlagStore.ReturnedError = nil
+
+		result = testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+
+		require.True(t, result.Success())
+		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+		assert.Equal(t, 1, testEnv.Producers.inAdvanceProducer.ExecutionCount)
+		assert.Equal(t, 2, testEnv.FlagStore.ExecutionCount)
+	})
+
+	t.Run("does not look the pay in advance charge up again once none was found", func(t *testing.T) {
+		testEnv, store, event := setupStepsTestEnv(t)
+		defer testEnv.Cleanup()
+
+		progress := &pipeline.Progress{}
+
+		expectEnrichmentLookups(store, event)
+		store.SetCharge(&models.Charge{ID: "ch123", PayInAdvance: false})
+		testEnv.FlagStore.ReturnedError = errors.New("redis unavailable")
+
+		result := testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+		require.False(t, result.Success())
+
+		// Only the enrichment lookups are expected: a charge lookup would fail the result.
+		expectEnrichmentLookups(store, event)
+		testEnv.FlagStore.ReturnedError = nil
+
+		result = testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+
+		require.True(t, result.Success())
+		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+		assert.Equal(t, 0, testEnv.Producers.inAdvanceProducer.ExecutionCount)
+		assert.Equal(t, 2, testEnv.FlagStore.ExecutionCount)
+	})
+
+	t.Run("stops when the enriched event is not produced", func(t *testing.T) {
+		testEnv, store, event := setupStepsTestEnv(t)
+		defer testEnv.Cleanup()
+
+		expectEnrichmentLookups(store, event)
+		expectPayInAdvanceCharge(store, event)
+		testEnv.Producers.enrichedProducer.Fail = true
+
+		result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
+
+		assert.False(t, result.Success())
+		assert.False(t, result.IsRetryable())
+		assert.Equal(t, "produce_enriched_event", result.ErrorCode())
+		assert.Equal(t, 0, testEnv.Producers.inAdvanceProducer.ExecutionCount)
+		assert.Equal(t, 0, testEnv.FlagStore.ExecutionCount)
+		assert.Equal(t, 0, testEnv.Producers.deadLetterProducer.ExecutionCount)
+	})
+
+	t.Run("flags the subscription when the charged in advance event is not produced", func(t *testing.T) {
+		testEnv, store, event := setupStepsTestEnv(t)
+		defer testEnv.Cleanup()
+
+		expectEnrichmentLookups(store, event)
+		expectPayInAdvanceCharge(store, event)
+		testEnv.Producers.inAdvanceProducer.Fail = true
+
+		result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
+
+		assert.False(t, result.Success())
+		assert.False(t, result.IsRetryable())
+		assert.Equal(t, "produce_charged_in_advance_event", result.ErrorCode())
+		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+		assert.Equal(t, 1, testEnv.FlagStore.ExecutionCount)
+	})
+
+	t.Run("retries the flag before reporting the charged in advance event that is not produced", func(t *testing.T) {
+		testEnv, store, event := setupStepsTestEnv(t)
+		defer testEnv.Cleanup()
+
+		progress := &pipeline.Progress{}
+
+		expectEnrichmentLookups(store, event)
+		expectPayInAdvanceCharge(store, event)
+		testEnv.Producers.inAdvanceProducer.Fail = true
+		testEnv.FlagStore.ReturnedError = errors.New("redis unavailable")
+
+		result := testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+
+		assert.True(t, result.IsRetryable())
+		assert.Equal(t, "flag_subscription_refresh", result.ErrorCode())
+
+		expectEnrichmentLookups(store, event)
+		expectPayInAdvanceCharge(store, event)
+		testEnv.FlagStore.ReturnedError = nil
+
+		result = testEnv.EventProcessor.processEvent(context.Background(), &event, progress)
+
+		assert.False(t, result.IsRetryable())
+		assert.Equal(t, "produce_charged_in_advance_event", result.ErrorCode())
+		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+		assert.Equal(t, 2, testEnv.FlagStore.ExecutionCount)
+	})
+}
+
+func TestProcessEventsWhenTheEnrichedEventIsNotProduced(t *testing.T) {
+	testEnv, store, event := setupStepsTestEnv(t)
+	defer testEnv.Cleanup()
+
+	expectEnrichmentLookups(store, event)
+	expectPayInAdvanceCharge(store, event)
+	testEnv.Producers.enrichedProducer.Fail = true
+
+	data, err := json.Marshal(event)
+	require.NoError(t, err)
+	records := []*kgo.Record{{Value: data, Offset: 1}}
+
+	processed := testEnv.EventProcessor.ProcessEvents(context.Background(), records)
+
+	// The record goes to the dead letter queue once and is committed.
+	assert.Equal(t, records, processed)
+	assert.Equal(t, 1, testEnv.Producers.deadLetterProducer.ExecutionCount)
+
+	var deadLetter map[string]any
+	require.NoError(t, json.Unmarshal(testEnv.Producers.deadLetterProducer.Value, &deadLetter))
+	assert.Equal(t, "produce_enriched_event", deadLetter["error_code"])
 }

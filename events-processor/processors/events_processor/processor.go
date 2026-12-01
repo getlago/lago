@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/twmb/franz-go/pkg/kgo"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/getlago/lago/events-processor/models"
 	"github.com/getlago/lago/events-processor/processors/pipeline"
@@ -32,49 +31,69 @@ func (processor *EventProcessor) ProcessEvents(ctx context.Context, records []*k
 		ctx,
 		records,
 		"PostProcess.ProcessEvents",
-		func(ctx context.Context, event *models.Event) utils.AnyResult {
-			return processor.processEvent(ctx, event)
+		func(ctx context.Context, event *models.Event, progress *pipeline.Progress) utils.AnyResult {
+			return processor.processEvent(ctx, event, progress)
 		},
 		processor.ProducerService.ProduceToDeadLetterQueue,
 	)
 }
 
-func (processor *EventProcessor) processEvent(ctx context.Context, event *models.Event) utils.Result[*models.EnrichedEvent] {
-	errgroup := errgroup.Group{}
-	defer errgroup.Wait()
-
+// processEvent runs the lookups before producing anything, so that a failed lookup leaves nothing
+// to undo. The enriched event is then produced before the messages that make the API compute usage
+// including it. progress skips the steps an earlier attempt of the record already went through.
+func (processor *EventProcessor) processEvent(ctx context.Context, event *models.Event, progress *pipeline.Progress) utils.Result[*models.EnrichedEvent] {
 	enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
 	if enrichedEventResult.Failure() {
 		return failedResult(enrichedEventResult, enrichedEventResult.ErrorCode(), enrichedEventResult.ErrorMessage())
 	}
 
 	enrichedEvent := enrichedEventResult.Value()
+	notifiesAPI := enrichedEvent.Subscription != nil && event.NotAPIPostProcessed()
 
-	errgroup.Go(func() error {
-		processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent)
-		return nil
-	})
-
-	// Reporting values must never delay the event, so it does not join the event's errgroup.
-	go processor.AttributionValuesService.ReportAttributionValues(ctx, enrichedEvent)
-
-	if enrichedEvent.Subscription != nil && event.NotAPIPostProcessed() {
+	if notifiesAPI && !progress.Done(pipeline.StepChargedInAdvance) {
 		payInAdvanceResult := processor.EnrichmentService.HasPayInAdvanceCharge(enrichedEvent)
 		if payInAdvanceResult.Failure() {
 			return failedResult(payInAdvanceResult, "fetch_pay_in_advance_charge", "Error fetching pay in advance charge")
 		}
 
-		if payInAdvanceResult.Value() {
-			errgroup.Go(func() error {
-				processor.ProducerService.ProduceChargedInAdvanceEvent(ctx, enrichedEvent)
-				return nil
-			})
+		if !payInAdvanceResult.Value() {
+			progress.Mark(pipeline.StepChargedInAdvance)
+		}
+	}
+
+	err := progress.Run(pipeline.StepEnriched, func() error {
+		if err := processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent); err != nil {
+			return err
 		}
 
+		// Reporting values must never delay the event, so it runs in the background.
+		go processor.AttributionValuesService.ReportAttributionValues(ctx, enrichedEvent)
+		return nil
+	})
+	if err != nil {
+		return pipeline.ProduceFailedResult[*models.EnrichedEvent](err, "produce_enriched_event", "Error producing enriched event")
+	}
+
+	if !notifiesAPI {
+		return utils.SuccessResult(enrichedEvent)
+	}
+
+	inAdvanceErr := progress.Run(pipeline.StepChargedInAdvance, func() error {
+		return processor.ProducerService.ProduceChargedInAdvanceEvent(ctx, enrichedEvent)
+	})
+
+	// The enriched event is produced, so its usage is flagged even when its charged in advance
+	// event is not. A failed flag is returned first: it is retried, the failed push is not.
+	if !progress.Done(pipeline.StepFlagged) {
 		flagResult := processor.RefreshService.FlagSubscriptionRefresh(ctx, enrichedEvent)
 		if flagResult.Failure() {
 			return failedResult(flagResult, "flag_subscription_refresh", "Error flagging subscription refresh")
 		}
+		progress.Mark(pipeline.StepFlagged)
+	}
+
+	if inAdvanceErr != nil {
+		return pipeline.ProduceFailedResult[*models.EnrichedEvent](inAdvanceErr, "produce_charged_in_advance_event", "Error producing charged in advance event")
 	}
 
 	return utils.SuccessResult(enrichedEvent)
