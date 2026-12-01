@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -181,5 +182,62 @@ func TestBatchProcess(t *testing.T) {
 		assert.Equal(t, 0, pending.Count)
 		assert.Equal(t, map[string]int{"a": 1}, p.calls)
 		assert.Empty(t, p.deadLetters)
+	})
+}
+
+// captureSentryEvents records the events sent to Sentry instead of sending them.
+func captureSentryEvents(t *testing.T) func() []*sentry.Event {
+	var mu sync.Mutex
+	var events []*sentry.Event
+
+	require.NoError(t, sentry.Init(sentry.ClientOptions{
+		BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+			mu.Lock()
+			defer mu.Unlock()
+
+			events = append(events, event)
+			return nil
+		},
+	}))
+	t.Cleanup(func() { _ = sentry.Init(sentry.ClientOptions{}) })
+
+	return func() []*sentry.Event {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return append([]*sentry.Event(nil), events...)
+	}
+}
+
+func TestBatchProcessReportsFailures(t *testing.T) {
+	now := time.Now()
+
+	t.Run("reports a retried record once, with its event", func(t *testing.T) {
+		events := captureSentryEvents(t)
+		p := newTestPipeline(map[string][]utils.Result[bool]{
+			"a": {retryable("fetch_subscription"), retryable("fetch_subscription")},
+		})
+		batch := NewBatch([]*kgo.Record{record(t, 1, "a", now)}, "test", p.process, p.deadLetter, time.Hour)
+
+		for range 3 {
+			batch.Process(context.Background())
+		}
+
+		require.Len(t, events(), 1)
+		assert.Equal(t, "fetch_subscription", events()[0].Extra["error_code"])
+		assert.Equal(t, "a", events()[0].Extra["event"].(testEvent).ID)
+	})
+
+	t.Run("does not report a record again when it goes to the dead letter queue after a retry", func(t *testing.T) {
+		events := captureSentryEvents(t)
+		failure := utils.FailedBoolResult(errors.New("not found")).NonRetryable()
+		p := newTestPipeline(map[string][]utils.Result[bool]{"a": {retryable("fetch_subscription"), failure}})
+		batch := NewBatch([]*kgo.Record{record(t, 1, "a", now)}, "test", p.process, p.deadLetter, time.Hour)
+
+		batch.Process(context.Background())
+		batch.Process(context.Background())
+
+		assert.Len(t, events(), 1)
+		assert.Equal(t, []string{"a"}, p.deadLetters)
 	})
 }

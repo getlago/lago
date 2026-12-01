@@ -35,6 +35,7 @@ type pendingRecord[E any] struct {
 	event    E
 	progress Progress
 	failure  utils.AnyResult
+	reported bool
 }
 
 // NewBatch decodes the records. A record that fails with a retryable error stays pending, with
@@ -120,6 +121,12 @@ func (b *Batch[E, P]) processOne(ctx context.Context, pending *pendingRecord[E])
 		return true
 	}
 
+	// A record is reported on its first failure only, not on every round it is retried.
+	if !pending.reported {
+		pending.reported = true
+		reportFailure(result, pending.event)
+	}
+
 	if result.IsRetryable() && time.Since(event.IngestedTime()) < b.maxRetryAge {
 		pending.failure = result
 		// Enrichment writes into the event, such as a custom expression's result in its
@@ -130,6 +137,11 @@ func (b *Batch[E, P]) processOne(ctx context.Context, pending *pendingRecord[E])
 		return false
 	}
 
+	b.deadLetter(ctx, pending.event, result)
+	return true
+}
+
+func reportFailure(result utils.AnyResult, event any) {
 	slog.Error(
 		result.ErrorMessage(),
 		slog.String("error_code", result.ErrorCode()),
@@ -137,11 +149,8 @@ func (b *Batch[E, P]) processOne(ctx context.Context, pending *pendingRecord[E])
 	)
 
 	if result.IsCapturable() {
-		utils.CaptureErrorResultWithExtra(result, "event", pending.event)
+		utils.CaptureErrorResultWithExtra(result, "event", event)
 	}
-
-	b.deadLetter(ctx, pending.event, result)
-	return true
 }
 
 func (b *Batch[E, P]) summary() kafka.PendingRecords {

@@ -268,8 +268,7 @@ func lastRecordBefore(records []*kgo.Record, offset int64) *kgo.Record {
 	return last
 }
 
-// logRetry logs every round, and reports the batch to Sentry on its first round only, so that
-// an outage gives one report per batch instead of one per record and round.
+// logRetry logs every round. Each record is reported to Sentry by the pipeline on its first failure.
 func (pc *PartitionConsumer) logRetry(pending PendingRecords, round int, backoff time.Duration) {
 	pc.logger.Warn(
 		"Retrying records",
@@ -283,10 +282,6 @@ func (pc *PartitionConsumer) logRetry(pending PendingRecords, round int, backoff
 		slog.Int("round", round),
 		slog.Duration("backoff", backoff),
 	)
-
-	if round == 1 {
-		utils.CaptureError(pending.Err)
-	}
 }
 
 func (cg *ConsumerGroup) assigned(ctx context.Context, cl *kgo.Client, assigned map[string][]int32) {
