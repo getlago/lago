@@ -203,3 +203,10 @@ func TestCustomTime(t *testing.T) {
 		assert.Equal(t, json, fmt.Appendf(data, "\"%s\"", expectedTime))
 	})
 }
+
+func TestToTime_FloatUnixMillisecondDrift(t *testing.T) {
+	ts := float64(1700000000.123)
+	res := ToTime(ts)
+	assert.True(t, res.Success())
+	assert.Equal(t, int64(1700000000123), res.Value().UnixMilli())
+}
