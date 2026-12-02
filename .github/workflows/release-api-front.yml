@@ -1,0 +1,104 @@
+name: Release API and front
+
+# The only way lago-api and lago-front releases should be created: the pair is
+# checked first, and nothing is released when it does not build together.
+
+run-name: "Release ${{ inputs.version }}: API ${{ inputs.api_sha }} / front ${{ inputs.front_sha }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, for example v1.56.0"
+        required: true
+        type: string
+      api_sha:
+        description: "lago-api commit to release (full SHA, on main)"
+        required: true
+        type: string
+      front_sha:
+        description: "lago-front commit to release (full SHA, on main)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Two releases at once could interleave their tags.
+concurrency:
+  group: release-api-front
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate the version and the commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          API_SHA: ${{ inputs.api_sha }}
+          FRONT_SHA: ${{ inputs.front_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must look like v1.56.0, got '$VERSION'"
+            exit 1
+          fi
+          for pair in "lago-api $API_SHA" "lago-front $FRONT_SHA"; do
+            read -r repo sha <<<"$pair"
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::$repo commit must be a full SHA, got '$sha'"
+              exit 1
+            fi
+            # Only main is released: the commit must be main or one of its ancestors.
+            status=$(gh api "repos/getlago/$repo/compare/$sha...main" --jq .status)
+            if [[ "$status" != "identical" && "$status" != "ahead" ]]; then
+              echo "::error::$repo $sha is not on main ($status)"
+              exit 1
+            fi
+            # A resumed release may find the tag already there, but only on the same commit.
+            # On a missing tag gh prints the error body on stdout, so only a success counts.
+            if tagged=$(gh api "repos/getlago/$repo/commits/$VERSION" --jq .sha 2>/dev/null) && [[ "$tagged" != "$sha" ]]; then
+              echo "::error::$repo $VERSION already exists on $tagged, not on $sha"
+              exit 1
+            fi
+          done
+
+  check:
+    name: Check API and front compatibility
+    needs: [validate]
+    uses: ./.github/workflows/api-front-compatibility.yml
+    with:
+      api_ref: ${{ inputs.api_sha }}
+      front_ref: ${{ inputs.front_sha }}
+
+  release:
+    name: Create the releases
+    needs: [check]
+    # The job result already says so; the verdict guards against a check that ends green without one.
+    if: needs.check.outputs.compatible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # lago-api first: the release order of the OSS release, and lago-front is the one that depends on it.
+      - name: Create the lago-api and lago-front releases
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          API_SHA: ${{ inputs.api_sha }}
+          FRONT_SHA: ${{ inputs.front_sha }}
+        run: |
+          set -euo pipefail
+          for pair in "lago-api $API_SHA" "lago-front $FRONT_SHA"; do
+            read -r repo sha <<<"$pair"
+            if gh release view "$VERSION" -R "getlago/$repo" > /dev/null 2>&1; then
+              echo "getlago/$repo $VERSION already exists, kept as is."
+            else
+              gh release create "$VERSION" -R "getlago/$repo" --target "$sha" \
+                --generate-notes --latest --title "$VERSION"
+            fi
+            echo "- getlago/$repo: [$VERSION](https://github.com/getlago/$repo/releases/tag/$VERSION) on \`${sha:0:12}\`" >> "$GITHUB_STEP_SUMMARY"
+          done
