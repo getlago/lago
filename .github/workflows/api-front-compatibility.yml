@@ -118,8 +118,9 @@ jobs:
         run: |
           API_SHA=$(git -C api rev-parse HEAD 2>/dev/null || echo "unknown")
           FRONT_SHA=$(git -C front rev-parse HEAD 2>/dev/null || echo "unknown")
-          # Codegen fails first when the front queries a field the schema no longer has.
-          if [[ "$CODEGEN" == "failure" ]]; then
+          # Codegen fails first when the front queries a field the schema no longer has. Any other
+          # codegen crash says nothing about the pair, so it is not reported as a mismatch.
+          if [[ "$CODEGEN" == "failure" ]] && grep -qE "Document Validation failed|Cannot query field|Unknown type|Unknown argument" codegen.log 2>/dev/null; then
             COMPATIBLE=false
             RESULT="❌ Not compatible: the front queries fields or types this API schema does not have"
           elif [[ "$TYPECHECK" == "failure" ]]; then
@@ -133,6 +134,8 @@ jobs:
             RESULT="⚠️ Check did not complete, see the failed step"
           fi
           echo "compatible=$COMPATIBLE" >> "$GITHUB_OUTPUT"
+          # Also in the artifact: callers must not rely on the outputs of a failed job.
+          echo "$COMPATIBLE" > compatible.txt
 
           {
             echo "### API and front compatibility"
@@ -152,12 +155,15 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Callers that report the errors (the lago-deploy Slack alert) read them from here.
+      # A failed upload must not turn a compatible pair into a blocked one.
       - name: Upload logs
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: api-front-compatibility-logs
           path: |
+            compatible.txt
             codegen.log
             tsc.log
           if-no-files-found: ignore
