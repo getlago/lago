@@ -1,0 +1,164 @@
+name: API and front compatibility check
+
+# Fails when lago-front at `front_ref` does not type-check against the lago-api
+# schema at `api_ref`, so a mismatched pair is never released or deployed.
+
+run-name: "API ${{ inputs.api_ref }} / front ${{ inputs.front_ref }}"
+
+on:
+  workflow_call:
+    inputs:
+      api_ref:
+        description: "lago-api commit SHA (or branch/tag) to take the schema from"
+        required: true
+        type: string
+      front_ref:
+        description: "lago-front commit SHA (or branch/tag) to type-check"
+        required: true
+        type: string
+    outputs:
+      compatible:
+        description: "`true` or `false`, empty when the check could not run"
+        value: ${{ jobs.front-typecheck.outputs.compatible }}
+  workflow_dispatch:
+    inputs:
+      api_ref:
+        description: "lago-api commit SHA (or branch/tag) to take the schema from"
+        required: true
+        default: "main"
+        type: string
+      front_ref:
+        description: "lago-front commit SHA (or branch/tag) to type-check"
+        required: true
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  front-typecheck:
+    name: Front typecheck against API schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      compatible: ${{ steps.result.outputs.compatible }}
+    steps:
+      # An empty ref makes checkout fall back to main, which would compare the wrong pair.
+      - name: Validate inputs
+        env:
+          API_REF: ${{ inputs.api_ref }}
+          FRONT_REF: ${{ inputs.front_ref }}
+        run: |
+          if [[ -z "$API_REF" || -z "$FRONT_REF" ]]; then
+            echo "::error::api_ref and front_ref must not be empty"
+            exit 1
+          fi
+
+      - name: Checkout lago-api schema
+        uses: actions/checkout@v4
+        with:
+          repository: getlago/lago-api
+          ref: ${{ inputs.api_ref }}
+          path: api
+          persist-credentials: false
+          sparse-checkout: /schema.graphql
+          sparse-checkout-cone-mode: false
+
+      - name: Checkout lago-front
+        uses: actions/checkout@v4
+        with:
+          repository: getlago/lago-front
+          ref: ${{ inputs.front_ref }}
+          path: front
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          # Track the pnpm version lago-front pins, no upkeep here.
+          package_json_file: front/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: front/package.json
+          cache: pnpm
+          cache-dependency-path: front/pnpm-lock.yaml
+
+      - name: Install front dependencies
+        working-directory: front
+        run: pnpm install --frozen-lockfile
+
+      - name: Regenerate front types from the API schema
+        id: codegen
+        working-directory: front
+        env:
+          # A schema file path skips booting the API.
+          CODEGEN_API: ../api/schema.graphql
+        run: |
+          set -o pipefail
+          pnpm codegen 2>&1 | tee ../codegen.log
+
+      - name: Type-check front
+        id: typecheck
+        working-directory: front
+        run: |
+          set -o pipefail
+          pnpm tsc --noEmit 2>&1 | tee ../tsc.log
+
+      - name: Write result
+        id: result
+        if: always()
+        env:
+          API_REF: ${{ inputs.api_ref }}
+          FRONT_REF: ${{ inputs.front_ref }}
+          CODEGEN: ${{ steps.codegen.outcome }}
+          TYPECHECK: ${{ steps.typecheck.outcome }}
+        run: |
+          API_SHA=$(git -C api rev-parse HEAD 2>/dev/null || echo "unknown")
+          FRONT_SHA=$(git -C front rev-parse HEAD 2>/dev/null || echo "unknown")
+          # Codegen fails first when the front queries a field the schema no longer has.
+          if [[ "$CODEGEN" == "failure" ]]; then
+            COMPATIBLE=false
+            RESULT="❌ Not compatible: the front queries fields or types this API schema does not have"
+          elif [[ "$TYPECHECK" == "failure" ]]; then
+            COMPATIBLE=false
+            RESULT="❌ Not compatible: the front does not type-check against this API schema"
+          elif [[ "$TYPECHECK" == "success" ]]; then
+            COMPATIBLE=true
+            RESULT="✅ Compatible"
+          else
+            COMPATIBLE=""
+            RESULT="⚠️ Check did not complete, see the failed step"
+          fi
+          echo "compatible=$COMPATIBLE" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### API and front compatibility"
+            echo
+            echo "| | Requested | Commit |"
+            echo "| --- | --- | --- |"
+            echo "| lago-api | \`$API_REF\` | [\`${API_SHA:0:12}\`](https://github.com/getlago/lago-api/commit/$API_SHA) |"
+            echo "| lago-front | \`$FRONT_REF\` | [\`${FRONT_SHA:0:12}\`](https://github.com/getlago/lago-front/commit/$FRONT_SHA) |"
+            echo
+            echo "**Result:** $RESULT"
+            if [[ "$COMPATIBLE" == "false" ]]; then
+              echo
+              echo '```'
+              cat codegen.log tsc.log 2>/dev/null | grep -E "Error [0-9]+:|^[[:space:]]+at |error TS[0-9]+" | head -40
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Callers that report the errors (the lago-deploy Slack alert) read them from here.
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-front-compatibility-logs
+          path: |
+            codegen.log
+            tsc.log
+          if-no-files-found: ignore
+          retention-days: 7
