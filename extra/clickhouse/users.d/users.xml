@@ -6,6 +6,9 @@
             <use_uncompressed_cache>0</use_uncompressed_cache>
             <load_balancing>in_order</load_balancing>
             <log_queries>1</log_queries>
+            <!-- Kafka tables flush every 7.5 s by default, which delays activity logs and events in development. -->
+            <stream_flush_interval_ms>100</stream_flush_interval_ms>
+            <stream_poll_timeout_ms>100</stream_poll_timeout_ms>
         </default>
     </profiles>
     <users>
