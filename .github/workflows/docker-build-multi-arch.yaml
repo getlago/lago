@@ -105,6 +105,18 @@ on:
         type: string
         default: ''
 
+      build-timeout-minutes:
+        description: 'Time limit of one build attempt, in minutes. A registry download can stall without an error, and this stops the attempt.'
+        required: false
+        type: number
+        default: 360
+
+      retry-build:
+        description: 'Run the build again once when the first attempt fails or reaches build-timeout-minutes.'
+        required: false
+        type: boolean
+        default: false
+
     secrets:
       registry-user:
         description: 'Registry username or AWS Access Key ID'
@@ -336,6 +348,25 @@ jobs:
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v5
+        timeout-minutes: ${{ inputs.build-timeout-minutes }}
+        continue-on-error: ${{ inputs.retry-build }}
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          target: ${{ inputs.target }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: ${{ inputs.build-args }}
+          secrets: ${{ secrets.build-secrets }}
+          outputs: type=image,name=${{ inputs.image-name }},push-by-digest=true,name-canonical=true,push=${{ inputs.push }}
+          cache-from: ${{ inputs.cache-type != 'disabled' && format('type=registry,ref={0}:buildcache-{1}', inputs.image-name, matrix.arch) || '' }}
+          cache-to: ${{ inputs.cache-type != 'disabled' && format('type=registry,ref={0}:buildcache-{1},mode=max', inputs.image-name, matrix.arch) || '' }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Build and push by digest (retry)
+        id: build-retry
+        if: inputs.retry-build && steps.build.outcome == 'failure'
+        uses: docker/build-push-action@v5
+        timeout-minutes: ${{ inputs.build-timeout-minutes }}
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
@@ -351,7 +382,7 @@ jobs:
       - name: Export digest
         run: |
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
+          digest="${{ steps.build-retry.outputs.digest || steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
