@@ -70,6 +70,27 @@ func TestGetSubscription_Success(t *testing.T) {
 	assert.Equal(t, sub.OrganizationID, retrieved.OrganizationID)
 }
 
+func TestGetSubscription_KeepsCustomerID(t *testing.T) {
+	cache := setupTestCache(t)
+
+	orgID := "org-123"
+	sub := &models.Subscription{
+		ID:             "123",
+		OrganizationID: &orgID,
+		CustomerID:     "cus-123",
+		ExternalID:     "sub1",
+		CreatedAt:      utils.NowNullTime(),
+		UpdatedAt:      utils.NowNullTime(),
+	}
+
+	cache.SetSubscription(sub)
+
+	result := cache.GetSubscription("org-123", "sub1", "123")
+
+	require.True(t, result.Success())
+	assert.Equal(t, "cus-123", result.Value().CustomerID)
+}
+
 func TestSetSubscription_NilOrganizationID(t *testing.T) {
 	cache := setupTestCache(t)
 

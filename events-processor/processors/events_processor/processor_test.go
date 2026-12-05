@@ -2,6 +2,7 @@ package events_processor
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -58,6 +59,8 @@ type DataStore interface {
 	SetCharge(charge *models.Charge)
 	SetUsageAttributionTypes(types ...*models.UsageAttributionType)
 	ExpectUsageAttributionTypesError()
+	SetWalletStamp(customerID string, timestamp time.Time, walletCode *string)
+	ExpectWalletStampError()
 	ExpectSubscriptionNotFound()
 	ExpectSubscriptionError()
 	ExpectBillableMetricNotFound()
@@ -88,9 +91,13 @@ func (s *CacheDataStore) SetCharge(charge *models.Charge) {
 func (s *CacheDataStore) SetUsageAttributionTypes(types ...*models.UsageAttributionType) {}
 
 func (s *CacheDataStore) ExpectUsageAttributionTypesError() {}
-func (s *CacheDataStore) ExpectSubscriptionNotFound()       {}
-func (s *CacheDataStore) ExpectSubscriptionError()          {}
-func (s *CacheDataStore) ExpectBillableMetricNotFound()     {}
+
+// Wallet stamps are not cached: events processed with the cache are never stamped.
+func (s *CacheDataStore) SetWalletStamp(customerID string, timestamp time.Time, walletCode *string) {}
+func (s *CacheDataStore) ExpectWalletStampError()                                                   {}
+func (s *CacheDataStore) ExpectSubscriptionNotFound()                                               {}
+func (s *CacheDataStore) ExpectSubscriptionError()                                                  {}
+func (s *CacheDataStore) ExpectBillableMetricNotFound()                                             {}
 
 // MockDataStore wraps SQL mock for test setup
 type MockDataStore struct {
@@ -99,16 +106,16 @@ type MockDataStore struct {
 }
 
 func (s *MockDataStore) SetBillableMetric(bm *models.BillableMetric) {
-	columns := []string{"id", "organization_id", "code", "aggregation_type", "recurring", "field_name", "expression", "created_at", "updated_at", "deleted_at", "has_usage_attribution_types"}
+	columns := []string{"id", "organization_id", "code", "aggregation_type", "recurring", "field_name", "expression", "created_at", "updated_at", "deleted_at", "has_usage_attribution_types", "has_top_prio_wallet_stamping"}
 	rows := sqlmock.NewRows(columns).
-		AddRow(bm.ID, bm.OrganizationID, bm.Code, bm.AggregationType, bm.Recurring, bm.FieldName, bm.Expression, bm.CreatedAt, bm.UpdatedAt, bm.DeletedAt, bm.HasUsageAttributionTypes)
+		AddRow(bm.ID, bm.OrganizationID, bm.Code, bm.AggregationType, bm.Recurring, bm.FieldName, bm.Expression, bm.CreatedAt, bm.UpdatedAt, bm.DeletedAt, bm.HasUsageAttributionTypes, bm.HasTopPrioWalletStamping)
 	s.mock.SQLMock.ExpectQuery(".* FROM \"billable_metrics\".*").WillReturnRows(rows)
 }
 
 func (s *MockDataStore) SetSubscription(sub *models.Subscription) {
-	columns := []string{"id", "external_id", "plan_id", "created_at", "updated_at", "terminated_at"}
+	columns := []string{"id", "customer_id", "external_id", "plan_id", "created_at", "updated_at", "terminated_at"}
 	rows := sqlmock.NewRows(columns).
-		AddRow(sub.ID, sub.ExternalID, sub.PlanID, sub.CreatedAt, sub.UpdatedAt, sub.TerminatedAt)
+		AddRow(sub.ID, sub.CustomerID, sub.ExternalID, sub.PlanID, sub.CreatedAt, sub.UpdatedAt, sub.TerminatedAt)
 	s.mock.SQLMock.ExpectQuery(".* FROM \"subscriptions\".*").WillReturnRows(rows)
 }
 
@@ -130,6 +137,29 @@ func (s *MockDataStore) SetUsageAttributionTypes(types ...*models.UsageAttributi
 		rows.AddRow(uat.Code, uat.AttributionKeys)
 	}
 	s.mock.SQLMock.ExpectQuery(".* FROM \"usage_attribution_types\".*").WillReturnRows(rows)
+}
+
+type utcTimeArg struct {
+	expected time.Time
+}
+
+func (a utcTimeArg) Match(value driver.Value) bool {
+	actual, ok := value.(time.Time)
+	return ok && actual.Equal(a.expected) && actual.Location() == time.UTC
+}
+
+// SetWalletStamp registers the wallet stamp lookup for the customer at the millisecond truncated timestamp.
+// A nil wallet code returns no row.
+func (s *MockDataStore) SetWalletStamp(customerID string, timestamp time.Time, walletCode *string) {
+	rows := sqlmock.NewRows([]string{"wallet_code"})
+	if walletCode != nil {
+		rows.AddRow(*walletCode)
+	}
+	s.mock.SQLMock.ExpectQuery(".* FROM \"wallet_stamps\".*").WithArgs(customerID, utcTimeArg{expected: timestamp}, 1).WillReturnRows(rows)
+}
+
+func (s *MockDataStore) ExpectWalletStampError() {
+	s.mock.SQLMock.ExpectQuery(".* FROM \"wallet_stamps\".*").WillReturnError(gorm.ErrInvalidDB)
 }
 
 func (s *MockDataStore) ExpectUsageAttributionTypesError() {
