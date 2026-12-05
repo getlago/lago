@@ -58,13 +58,18 @@ type BillableMetric struct {
 	// Read with the billable metric, which every event fetches, so that organizations without usage
 	// attribution types do not query them.
 	HasUsageAttributionTypes bool `gorm:"->" json:"-"`
+
+	// Read with the billable metric for the same reason: organizations without the
+	// top_prio_wallet_stamping feature flag run no stamp query.
+	HasTopPrioWalletStamping bool `gorm:"->" json:"-"`
 }
 
 const selectBillableMetric = `billable_metrics.*, EXISTS (
 	SELECT 1 FROM usage_attribution_types
 	WHERE usage_attribution_types.organization_id = billable_metrics.organization_id
 	AND usage_attribution_types.deleted_at IS NULL
-) AS has_usage_attribution_types`
+) AS has_usage_attribution_types,
+(SELECT 'top_prio_wallet_stamping' = ANY(organizations.feature_flags) FROM organizations WHERE organizations.id = billable_metrics.organization_id) AS has_top_prio_wallet_stamping`
 
 func (store *ApiStore) FetchBillableMetric(organizationID string, code string) utils.Result[*BillableMetric] {
 	var bm BillableMetric

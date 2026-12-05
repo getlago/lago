@@ -2,6 +2,8 @@ package events_processor
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -522,6 +524,275 @@ func TestHasPayInAdvanceCharge(t *testing.T) {
 				assert.True(t, result.Success())
 				assert.False(t, result.Value())
 			})
+		})
+	}
+}
+
+func TestEnrichEventWalletStamp(t *testing.T) {
+	orgID := "1a901a90-1a90-1a90-1a90-1a901a901a90"
+	customerID := "1a901a90-1a90-1a90-1a90-1a901a901a91"
+	eventTime := time.Unix(1741007009, 0).UTC()
+	walletCode := "wallet_a"
+
+	newEvent := func(properties map[string]any) *models.Event {
+		return &models.Event{
+			OrganizationID:         orgID,
+			ExternalSubscriptionID: "sub_id",
+			Code:                   "api_calls",
+			Timestamp:              1741007009.0,
+			Source:                 "SQS",
+			Properties:             properties,
+		}
+	}
+
+	newMetric := func(flagged bool) *models.BillableMetric {
+		return &models.BillableMetric{
+			ID:                       "bm123",
+			OrganizationID:           orgID,
+			Code:                     "api_calls",
+			AggregationType:          models.AggregationTypeCount,
+			HasTopPrioWalletStamping: flagged,
+			CreatedAt:                utils.NowNullTime(),
+			UpdatedAt:                utils.NowNullTime(),
+		}
+	}
+
+	newSub := func() *models.Subscription {
+		return &models.Subscription{
+			ID:             "sub123",
+			OrganizationID: &orgID,
+			CustomerID:     customerID,
+			ExternalID:     "sub_id",
+			PlanID:         "plan_id",
+			StartedAt:      utils.NewNullTime(time.Unix(1700000000, 0)),
+		}
+	}
+
+	t.Run("stamps an event without a code", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			properties map[string]any
+			expected   map[string]any
+		}{
+			{"absent key", map[string]any{"user": "alice"}, map[string]any{"user": "alice", "target_wallet_code": "wallet_a"}},
+			{"JSON null", map[string]any{"target_wallet_code": nil}, map[string]any{"target_wallet_code": "wallet_a"}},
+			{"blank string", map[string]any{"target_wallet_code": ""}, map[string]any{"target_wallet_code": "wallet_a"}},
+			{"whitespace string", map[string]any{"target_wallet_code": "  "}, map[string]any{"target_wallet_code": "wallet_a"}},
+			{"nil properties", nil, map[string]any{"target_wallet_code": "wallet_a"}},
+			{"empty properties", map[string]any{}, map[string]any{"target_wallet_code": "wallet_a"}},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				testEnv := setupEnrichmentTestEnv(t, false)
+				defer testEnv.Cleanup()
+
+				event := newEvent(tc.properties)
+				testEnv.DataStore.SetBillableMetric(newMetric(true))
+				testEnv.DataStore.SetSubscription(newSub())
+				testEnv.DataStore.SetWalletStamp(customerID, eventTime, &walletCode)
+
+				result := testEnv.EventProcessor.EnrichEvent(event)
+
+				require.True(t, result.Success())
+				assert.Equal(t, tc.expected, result.Value().Properties)
+			})
+		}
+	})
+
+	t.Run("does not stamp the raw event sent to the dead letter topic", func(t *testing.T) {
+		testEnv := setupEnrichmentTestEnv(t, false)
+		defer testEnv.Cleanup()
+
+		event := newEvent(map[string]any{"user": "alice"})
+		testEnv.DataStore.SetBillableMetric(newMetric(true))
+		testEnv.DataStore.SetSubscription(newSub())
+		testEnv.DataStore.SetWalletStamp(customerID, eventTime, &walletCode)
+
+		result := testEnv.EventProcessor.EnrichEvent(event)
+
+		require.True(t, result.Success())
+		assert.Equal(t, "wallet_a", result.Value().Properties["target_wallet_code"])
+		assert.Equal(t, map[string]any{"user": "alice"}, event.Properties)
+		assert.Equal(t, map[string]any{"user": "alice"}, result.Value().InitialEvent.Properties)
+	})
+
+	t.Run("keeps a code sent by the client and runs no stamp query", func(t *testing.T) {
+		for _, sent := range []any{"wallet_b", " wallet_b ", 12.0, true} {
+			testEnv := setupEnrichmentTestEnv(t, false)
+
+			event := newEvent(map[string]any{"target_wallet_code": sent})
+			testEnv.DataStore.SetBillableMetric(newMetric(true))
+			testEnv.DataStore.SetSubscription(newSub())
+
+			result := testEnv.EventProcessor.EnrichEvent(event)
+
+			require.True(t, result.Success())
+			assert.Equal(t, sent, result.Value().Properties["target_wallet_code"])
+			testEnv.Cleanup()
+		}
+	})
+
+	t.Run("runs no stamp query for an unflagged organization", func(t *testing.T) {
+		testEnv := setupEnrichmentTestEnv(t, false)
+		defer testEnv.Cleanup()
+
+		event := newEvent(map[string]any{"user": "alice"})
+		testEnv.DataStore.SetBillableMetric(newMetric(false))
+		testEnv.DataStore.SetSubscription(newSub())
+
+		result := testEnv.EventProcessor.EnrichEvent(event)
+
+		require.True(t, result.Success())
+		assert.Equal(t, map[string]any{"user": "alice"}, result.Value().Properties)
+	})
+
+	t.Run("runs no stamp query when no subscription is found", func(t *testing.T) {
+		testEnv := setupEnrichmentTestEnv(t, false)
+		defer testEnv.Cleanup()
+
+		event := newEvent(map[string]any{})
+		testEnv.DataStore.SetBillableMetric(newMetric(true))
+		testEnv.DataStore.ExpectSubscriptionNotFound()
+
+		result := testEnv.EventProcessor.EnrichEvent(event)
+
+		require.True(t, result.Success())
+		assert.Nil(t, result.Value().Subscription)
+		assert.Equal(t, map[string]any{}, result.Value().Properties)
+	})
+
+	t.Run("runs no stamp query without a customer id", func(t *testing.T) {
+		testEnv := setupEnrichmentTestEnv(t, false)
+		defer testEnv.Cleanup()
+
+		sub := newSub()
+		sub.CustomerID = ""
+		event := newEvent(map[string]any{})
+		testEnv.DataStore.SetBillableMetric(newMetric(true))
+		testEnv.DataStore.SetSubscription(sub)
+
+		result := testEnv.EventProcessor.EnrichEvent(event)
+
+		require.True(t, result.Success())
+		assert.Equal(t, map[string]any{}, result.Value().Properties)
+	})
+
+	t.Run("leaves the properties alone when no stamp is in effect", func(t *testing.T) {
+		testEnv := setupEnrichmentTestEnv(t, false)
+		defer testEnv.Cleanup()
+
+		event := newEvent(nil)
+		testEnv.DataStore.SetBillableMetric(newMetric(true))
+		testEnv.DataStore.SetSubscription(newSub())
+		testEnv.DataStore.SetWalletStamp(customerID, eventTime, nil)
+
+		result := testEnv.EventProcessor.EnrichEvent(event)
+
+		require.True(t, result.Success())
+		assert.Nil(t, result.Value().Properties)
+	})
+
+	t.Run("fails with a retryable error when the stamp query fails", func(t *testing.T) {
+		testEnv := setupEnrichmentTestEnv(t, false)
+		defer testEnv.Cleanup()
+
+		event := newEvent(map[string]any{})
+		testEnv.DataStore.SetBillableMetric(newMetric(true))
+		testEnv.DataStore.SetSubscription(newSub())
+		testEnv.DataStore.ExpectWalletStampError()
+
+		result := testEnv.EventProcessor.EnrichEvent(event)
+
+		require.True(t, result.Failure())
+		assert.True(t, result.IsRetryable())
+		assert.Equal(t, "fetch_wallet_stamp", result.ErrorCode())
+	})
+
+	t.Run("stamps from the history at the event timestamp when the subscription comes from the recurring fallback", func(t *testing.T) {
+		testEnv := setupEnrichmentTestEnv(t, false)
+		defer testEnv.Cleanup()
+
+		metric := newMetric(true)
+		metric.Recurring = true
+		event := newEvent(map[string]any{})
+		testEnv.DataStore.SetBillableMetric(metric)
+		testEnv.DataStore.ExpectSubscriptionNotFound()
+		testEnv.DataStore.SetSubscription(newSub())
+		testEnv.DataStore.SetWalletStamp(customerID, eventTime, &walletCode)
+
+		result := testEnv.EventProcessor.EnrichEvent(event)
+
+		require.True(t, result.Success())
+		assert.Equal(t, "wallet_a", result.Value().Properties["target_wallet_code"])
+	})
+
+	t.Run("gives the same code when the same event is enriched twice", func(t *testing.T) {
+		testEnv := setupEnrichmentTestEnv(t, false)
+		defer testEnv.Cleanup()
+
+		event := newEvent(map[string]any{})
+		for range 2 {
+			testEnv.DataStore.SetBillableMetric(newMetric(true))
+			testEnv.DataStore.SetSubscription(newSub())
+			testEnv.DataStore.SetWalletStamp(customerID, eventTime, &walletCode)
+
+			result := testEnv.EventProcessor.EnrichEvent(event)
+
+			require.True(t, result.Success())
+			assert.Equal(t, "wallet_a", result.Value().Properties["target_wallet_code"])
+		}
+		assert.Empty(t, event.Properties)
+	})
+
+	t.Run("does not stamp without a database store", func(t *testing.T) {
+		service := &EventEnrichmentService{}
+		enriched := &models.EnrichedEvent{
+			Properties:     map[string]any{},
+			BillableMetric: newMetric(true),
+		}
+
+		result := service.enrichWithWalletStamp(enriched, newSub())
+
+		require.True(t, result.Success())
+		assert.False(t, result.Value())
+		assert.Empty(t, enriched.Properties)
+	})
+
+	t.Run("does not stamp and does not panic with the in memory cache", func(t *testing.T) {
+		testEnv := setupEnrichmentTestEnv(t, true)
+		defer testEnv.Cleanup()
+
+		event := newEvent(nil)
+		testEnv.DataStore.SetBillableMetric(newMetric(true))
+		testEnv.DataStore.SetSubscription(newSub())
+
+		result := testEnv.EventProcessor.EnrichEvent(event)
+
+		require.True(t, result.Success())
+		assert.Nil(t, result.Value().Properties)
+	})
+}
+
+func TestHasTargetWalletCode(t *testing.T) {
+	raw, err := os.ReadFile("../../models/testdata/wallet_stamp_parity.json")
+	require.NoError(t, err)
+
+	var fixtures struct {
+		BlankCodeCases struct {
+			Cases []struct {
+				Name       string         `json:"name"`
+				Properties map[string]any `json:"properties"`
+				Stamps     bool           `json:"stamps"`
+			} `json:"cases"`
+		} `json:"blank_code_cases"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &fixtures))
+	require.NotEmpty(t, fixtures.BlankCodeCases.Cases)
+
+	for _, tc := range fixtures.BlankCodeCases.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			assert.Equal(t, !tc.Stamps, hasTargetWalletCode(tc.Properties))
 		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 type Subscription struct {
 	ID             string         `gorm:"primaryKey;->" json:"id"`
 	OrganizationID *string        `gorm:"->" json:"organization_id"`
+	CustomerID     string         `gorm:"->" json:"customer_id"`
 	ExternalID     string         `gorm:"->" json:"external_id"`
 	PlanID         string         `gorm:"->" json:"plan_id"`
 	CreatedAt      utils.NullTime `gorm:"->" json:"created_at"`
@@ -61,6 +62,7 @@ func GetAllSubscriptions(db *gorm.DB) utils.Result[[]Subscription] {
 		SelectFields: []string{
 			"id",
 			"organization_id",
+			"customer_id",
 			"external_id",
 			"plan_id",
 			"created_at",
