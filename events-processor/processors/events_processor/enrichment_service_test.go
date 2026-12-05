@@ -2,6 +2,8 @@ package events_processor
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -725,7 +727,7 @@ func TestEnrichEventWalletStamp(t *testing.T) {
 		assert.Equal(t, "wallet_a", result.Value().Properties["target_wallet_code"])
 	})
 
-	t.Run("gives the same code to a retry of the record", func(t *testing.T) {
+	t.Run("gives the same code when the same event is enriched twice", func(t *testing.T) {
 		testEnv := setupEnrichmentTestEnv(t, false)
 		defer testEnv.Cleanup()
 
@@ -740,6 +742,21 @@ func TestEnrichEventWalletStamp(t *testing.T) {
 			require.True(t, result.Success())
 			assert.Equal(t, "wallet_a", result.Value().Properties["target_wallet_code"])
 		}
+		assert.Empty(t, event.Properties)
+	})
+
+	t.Run("does not stamp without a database store", func(t *testing.T) {
+		service := &EventEnrichmentService{}
+		enriched := &models.EnrichedEvent{
+			Properties:     map[string]any{},
+			BillableMetric: newMetric(true),
+		}
+
+		result := service.enrichWithWalletStamp(enriched, newSub())
+
+		require.True(t, result.Success())
+		assert.False(t, result.Value())
+		assert.Empty(t, enriched.Properties)
 	})
 
 	t.Run("does not stamp and does not panic with the in memory cache", func(t *testing.T) {
@@ -755,4 +772,27 @@ func TestEnrichEventWalletStamp(t *testing.T) {
 		require.True(t, result.Success())
 		assert.Nil(t, result.Value().Properties)
 	})
+}
+
+func TestHasTargetWalletCode(t *testing.T) {
+	raw, err := os.ReadFile("../../models/testdata/wallet_stamp_parity.json")
+	require.NoError(t, err)
+
+	var fixtures struct {
+		BlankCodeCases struct {
+			Cases []struct {
+				Name       string         `json:"name"`
+				Properties map[string]any `json:"properties"`
+				Stamps     bool           `json:"stamps"`
+			} `json:"cases"`
+		} `json:"blank_code_cases"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &fixtures))
+	require.NotEmpty(t, fixtures.BlankCodeCases.Cases)
+
+	for _, tc := range fixtures.BlankCodeCases.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			assert.Equal(t, !tc.Stamps, hasTargetWalletCode(tc.Properties))
+		})
+	}
 }

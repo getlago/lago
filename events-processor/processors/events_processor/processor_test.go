@@ -777,6 +777,53 @@ func TestProcessEventSteps(t *testing.T) {
 	})
 }
 
+func TestProcessEventStampsBothProducedPayloads(t *testing.T) {
+	testEnv, store, event := setupStepsTestEnv(t)
+	defer testEnv.Cleanup()
+
+	customerID := "2b902b90-2b90-2b90-2b90-2b902b902b90"
+	walletCode := "wallet_a"
+
+	store.SetBillableMetric(&models.BillableMetric{
+		ID:                       "bm123",
+		OrganizationID:           event.OrganizationID,
+		Code:                     event.Code,
+		AggregationType:          models.AggregationTypeSum,
+		FieldName:                "api_requests",
+		HasTopPrioWalletStamping: true,
+		CreatedAt:                utils.NowNullTime(),
+		UpdatedAt:                utils.NowNullTime(),
+	})
+	store.SetSubscription(&models.Subscription{
+		ID:             "sub123",
+		OrganizationID: &event.OrganizationID,
+		CustomerID:     customerID,
+		ExternalID:     event.ExternalSubscriptionID,
+		PlanID:         "plan123",
+		StartedAt:      utils.NewNullTime(time.Unix(1700000000, 0)),
+	})
+	store.SetWalletStamp(customerID, time.Unix(1741007009, 0).UTC(), &walletCode)
+	expectPayInAdvanceCharge(store, event)
+
+	result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
+
+	require.True(t, result.Success())
+	require.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+	require.Equal(t, 1, testEnv.Producers.inAdvanceProducer.ExecutionCount)
+
+	for name, payload := range map[string][]byte{
+		"enriched":           testEnv.Producers.enrichedProducer.Value,
+		"charged in advance": testEnv.Producers.inAdvanceProducer.Value,
+	} {
+		var produced struct {
+			Properties map[string]any `json:"properties"`
+		}
+		require.NoError(t, json.Unmarshal(payload, &produced), name)
+		assert.Equal(t, "wallet_a", produced.Properties["target_wallet_code"], name)
+		assert.Equal(t, "12.0", produced.Properties["api_requests"], name)
+	}
+}
+
 func TestProcessEventsWhenTheEnrichedEventIsNotProduced(t *testing.T) {
 	testEnv, store, event := setupStepsTestEnv(t)
 	defer testEnv.Cleanup()
