@@ -425,8 +425,8 @@ github.com/redpanda-data/benthos/v4 v4.85.0 h1:M5Vsy+rxxhtuO0aDMPz1Af+R5AHnZTojL
 github.com/redpanda-data/benthos/v4 v4.85.0/go.mod h1:ugj+dKHulx2TPIaMbrk01ezjy2BIYAHTYFEVLL0n9Ds=
 github.com/redpanda-data/common-go/license v0.0.0-20260318014216-2bbd72bde0a0 h1:xL2THs63tUTZmTiBfBm/mrjFMrwQaHKduvgQ6gIizXg=
 github.com/redpanda-data/common-go/license v0.0.0-20260318014216-2bbd72bde0a0/go.mod h1:PgMlxeDgK6kcKUaRh3x6OGluyFzmU3C2HLi6A5dyzy0=
-github.com/redpanda-data/connect/v4 v4.120.0 h1:PXCSprduZw72nE4lEfNgHeRYdn150XsQ+DPxulibhjQ=
-github.com/redpanda-data/connect/v4 v4.120.0/go.mod h1:8Zc5AH/DL9U0MUeOzomavSbIabuPzO5JZKhyyD9tqN4=
+github.com/redpanda-data/connect/v4 v4.121.0 h1:gI/OjoL0x0MtkNnjv4neFwpTjXchiYHQvQERCwfUzzo=
+github.com/redpanda-data/connect/v4 v4.121.0/go.mod h1:6VArZg8qaKXXiHbcZcVXZXcph9X3kbMrMaETN9+b4Eg=
 github.com/rickb777/expect v1.3.4 h1:b51hSqdTDdH8xY2y6DgHRNkxKtsAAKIQFNZ7Lf0PbOA=
 github.com/rickb777/expect v1.3.4/go.mod h1:YQhUXHEeFrxMrH/NNwISBCgt+A82EC4Xvx3E5/2q+DE=
 github.com/rickb777/period v1.3.0 h1:96E7t/ByuBE6XweUM5tVn+Yi7q3zFmoxiGBd5/9bT4Y=
