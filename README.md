@@ -293,3 +293,7 @@ The Lago platform is distributed under the [AGPLv3 license](./LICENSE). Read [wh
 ## Analytics and tracking
 
 Self-hosted Lago instances collect basic product analytics by default. Lago does not collect customer PII or financial data through this tracking. [Review what is collected or opt out](https://getlago.com/docs/guide/lago-self-hosted/tracking-analytics).
+
+## Related MCP server
+
+- [ECB FX Rates Frankfurter MCP](https://mcpstamp.com/free-servers/ecb-fx-rates-frankfurter-mcp/) gives billing and finance AI assistants live and historical European Central Bank currency rates with no API key.
