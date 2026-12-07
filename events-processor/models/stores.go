@@ -68,6 +68,10 @@ func (store *FlagStore) Flag(ctx context.Context, value string) error {
 	return nil
 }
 
+func (store *FlagStore) Ping(ctx context.Context) error {
+	return store.db.Ping(ctx)
+}
+
 func (store *FlagStore) Close() error {
 	return store.db.Client.Close()
 }

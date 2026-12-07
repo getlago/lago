@@ -55,21 +55,8 @@ func StartProcessingProductEvents(ctx context.Context, config *Config) {
 		defer closeDB()
 	}
 
-	// Optional: without the Redis store, no contract is flagged for refresh, so the
-	// events of this pipeline do not wake the alerts of their contract. An unreachable
-	// store does not stop the pipeline, as a failed flag does not fail an event.
-	var contractFlagStore models.Flagger
-	if os.Getenv(envLagoRedisStoreURL) != "" {
-		flagStore, err := initFlagStore(ctx, "contract_refreshed_v1")
-		if err != nil {
-			slog.Error("Error connecting to the flag store, contract refresh disabled", slog.String("error", err.Error()))
-			utils.CaptureError(err)
-		} else {
-			defer flagStore.Close()
-
-			contractFlagStore = flagStore
-		}
-	}
+	contractFlagStore, closeFlagStore := initContractFlagStore(ctx)
+	defer closeFlagStore()
 
 	productProcessor := product_processor.NewProductProcessor(
 		product_processor.NewEnrichmentService(productApiStore, config.Cache),
@@ -97,4 +84,30 @@ func StartProcessingProductEvents(ctx context.Context, config *Config) {
 	slog.Info("Starting product event consumer")
 	cg.Start(ctx)
 	slog.Info("Product event processor stopped")
+}
+
+// initContractFlagStore opens the Redis store contracts are flagged into, and returns the
+// function closing it. Without LAGO_REDIS_STORE_URL, it returns no store: the events of
+// this pipeline then do not wake the alerts of their contract.
+func initContractFlagStore(ctx context.Context) (models.Flagger, func()) {
+	if os.Getenv(envLagoRedisStoreURL) == "" {
+		return nil, func() {}
+	}
+
+	flagStore, err := newFlagStore("contract_refreshed_v1")
+	if err != nil {
+		slog.Error("Error creating the flag store, contract refresh disabled", slog.String("error", err.Error()))
+		utils.CaptureError(err)
+		return nil, func() {}
+	}
+
+	// The store is kept when Redis can't be reached: go-redis dials again on the next
+	// flag, so a Redis outage during a deploy doesn't disable flagging until the next
+	// restart. Until Redis is back, a failed flag doesn't fail its event.
+	if err := flagStore.Ping(ctx); err != nil {
+		slog.Error("Error connecting to the flag store", slog.String("error", err.Error()))
+		utils.CaptureError(err)
+	}
+
+	return flagStore, func() { _ = flagStore.Close() }
 }

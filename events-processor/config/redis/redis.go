@@ -27,7 +27,9 @@ func (rc *RedisConfig) AddressAndPort() string {
 	return re.ReplaceAllString(rc.Address, "")
 }
 
-func NewRedisDB(ctx context.Context, cfg RedisConfig) (*RedisDB, error) {
+// NewRedisDB creates the client without connecting: go-redis dials on the first command,
+// and dials again after a failure. Ping checks that Redis answers.
+func NewRedisDB(cfg RedisConfig) (*RedisDB, error) {
 	redisClient := redis.NewClient(&redis.Options{
 		Addr:         cfg.AddressAndPort(),
 		Password:     cfg.Password,
@@ -47,11 +49,6 @@ func NewRedisDB(ctx context.Context, cfg RedisConfig) (*RedisDB, error) {
 		redisClient.Options().TLSConfig = tlsConfig
 	}
 
-	status := redisClient.Ping(ctx)
-	if status.Err() != nil {
-		return nil, status.Err()
-	}
-
 	if cfg.UseTracer {
 		if err := redisotel.InstrumentTracing(redisClient); err != nil {
 			return nil, err
@@ -63,4 +60,8 @@ func NewRedisDB(ctx context.Context, cfg RedisConfig) (*RedisDB, error) {
 	}
 
 	return store, nil
+}
+
+func (db *RedisDB) Ping(ctx context.Context) error {
+	return db.Client.Ping(ctx).Err()
 }

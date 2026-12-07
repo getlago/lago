@@ -108,7 +108,22 @@ func initProducer(ctx context.Context, topicEnv string) (*kafka.Producer, error)
 	return producer, nil
 }
 
+// initFlagStore creates the flag store, and checks that Redis answers.
 func initFlagStore(ctx context.Context, name string) (*models.FlagStore, error) {
+	flagStore, err := newFlagStore(name)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := flagStore.Ping(ctx); err != nil {
+		return nil, err
+	}
+
+	return flagStore, nil
+}
+
+// newFlagStore creates the flag store without connecting to Redis.
+func newFlagStore(name string) (*models.FlagStore, error) {
 	redisDb, err := utils.GetEnvAsInt(envLagoRedisStoreDB, 0)
 	if err != nil {
 		return nil, err
@@ -124,7 +139,7 @@ func initFlagStore(ctx context.Context, name string) (*models.FlagStore, error) 
 		UseTLS:   utils.GetEnvAsBool(envLagoRedisStoreTLS, legacyTLS),
 	}
 
-	db, err := redis.NewRedisDB(ctx, redisConfig)
+	db, err := redis.NewRedisDB(redisConfig)
 	if err != nil {
 		return nil, err
 	}
