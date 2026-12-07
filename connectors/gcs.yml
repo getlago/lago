@@ -1,0 +1,369 @@
+# GCS connector: reacts to new objects via GCS -> Pub/Sub notifications.
+#
+# gcp_cloud_storage (the input) only lists a bucket once and stops; it has no
+# notification mode like aws_s3's `sqs` block. So the trigger is a Pub/Sub
+# subscription on the bucket's OBJECT_FINALIZE notifications, and the object
+# is fetched with the gcp_cloud_storage cache, keyed by the notified objectId.
+#
+# The cache reads the live object, not the notified objectGeneration: objects
+# must not be overwritten (use a unique name per upload), or an overwrite that
+# lands before processing replaces the first version.
+#
+# Errors: a file that fails anywhere (too large, download, gzip, JSON, an
+# invalid event) is nacked as a whole, and none of its events is sent: every
+# event is validated before the first one goes out. Pub/Sub redelivers it
+# following the subscription's retry policy and, after
+# --max-delivery-attempts, moves the notification to the subscription's dead
+# letter topic. A file whose events fail to reach Kafka midway is sent again
+# whole; transaction_id deduplicates the events.
+input:
+  label: gcs_lago_ingestor
+  gcp_pubsub:
+    project: "${GCP_PROJECT_ID}"
+    subscription: "${GCS_PUBSUB_SUBSCRIPTION}"
+    # Single quotes: the key is pasted as raw text and its JSON holds double
+    # quotes and \n escapes. It must be on one line (jq -c).
+    credentials_json: '${GCP_CREDENTIALS_JSON:}'
+    max_outstanding_messages: ${GCS_MAX_OUTSTANDING_FILES:2}
+
+pipeline:
+  processors:
+    # Only new/overwritten objects of GCS_BUCKET. Drop deletes, metadata
+    # updates, other buckets' notifications, and anything outside the
+    # optional prefix.
+    - mapping: |
+        root = if meta("eventType") != "OBJECT_FINALIZE" ||
+                  meta("bucketId") != env("GCS_BUCKET") ||
+                  !meta("objectId").has_prefix(env("GCS_PREFIX").or("")) {
+          deleted()
+        }
+    # try: a message that fails a step skips the steps after it, so a file
+    # above the size limit is never downloaded.
+    - try:
+        - resource: gcs_check_object_size
+        # Replace the notification body with the object's content.
+        - cache:
+            resource: gcs_bucket
+            operator: get
+            key: '${! meta("objectId") }'
+        # One message per event from here on; the Pub/Sub message is acked
+        # once every event of the file is delivered.
+        - resource: gcs_object_to_events
+        # Optional cap on the events sent per GCS_RATE_LIMIT_INTERVAL, shared
+        # by every file in flight. Unset: no limit.
+        - switch:
+            - check: '"${GCS_RATE_LIMIT:}" != ""'
+              processors:
+                - rate_limit:
+                    resource: gcs_events_rate_limit
+
+output:
+  switch:
+    cases:
+      - check: errored()
+        output:
+          reject: 'gcs object ${! meta("objectId") }: ${! error() }'
+      - output:
+          resource: lago_redpanda_events_raw
+
+cache_resources:
+  - label: gcs_bucket
+    gcp_cloud_storage:
+      bucket: "${GCS_BUCKET}"
+      credentials_json: '${GCP_CREDENTIALS_JSON:}'
+
+rate_limit_resources:
+  # The count is only read when GCS_RATE_LIMIT is set (see the switch above).
+  - label: gcs_events_rate_limit
+    local:
+      count: ${GCS_RATE_LIMIT:1}
+      interval: ${GCS_RATE_LIMIT_INTERVAL:1s}
+
+processor_resources:
+  # The file is read and decompressed whole, so its size is checked first:
+  # from the notification body (bucket notifications must use
+  # --payload-format=json), then from the gzip trailer before decompressing.
+  - label: gcs_check_object_size
+    mapping: |
+      let size = this.size.number().catch(-1).int64()
+      root = if $size < 0 {
+        throw("notification has no object size: create the bucket notification with --payload-format=json")
+      } else if this.contentEncoding.or("").lowercase() == "gzip" {
+        # GCS serves such an object decompressed (decompressive transcoding),
+        # so neither size check would bound what is read.
+        throw("object has Content-Encoding: gzip, which GCS decompresses on download past the size checks: upload it without Content-Encoding (gzip is detected from the content)")
+      } else if $size > ${GCS_MAX_FILE_BYTES:33554432} {
+        throw("object is %d bytes, above GCS_MAX_FILE_BYTES".format($size))
+      } else {
+        this
+      }
+
+  # Turns a file into one message per event. Accepted files, plain or gzipped
+  # (detected from the content, so the object name does not matter):
+  #   - NDJSON, one event per line
+  #   - a single JSON event, pretty-printed or not
+  #   - a JSON array of events
+  #   - a batch like POST /api/v1/events/batch: {"events": [...]}
+  # An event is either {"event": {...}} or the bare event object.
+  #
+  # The file is validated whole before it is split: one invalid event fails
+  # the file, and no event of it is sent.
+  - label: gcs_object_to_events
+    try:
+      # The gzip trailer holds the decompressed size (mod 2^32, little
+      # endian), so a file that would decompress above the limit fails here
+      # instead of exhausting memory. It is the last member's size, so a
+      # crafted or multi-member gzip can understate it.
+      # A leading UTF-8 BOM (files saved on Windows) is dropped.
+      - mapping: |
+          let gzipped = content().length() >= 18 && content().slice(0, 2).encode("hex") == "1f8b"
+          let t = if $gzipped { content().slice(-4).encode("hex") } else { "00000000" }
+          let isize = ("0x" + $t.slice(6, 8) + $t.slice(4, 6) + $t.slice(2, 4) + $t.slice(0, 2) + "p0").number()
+          let body = if !$gzipped {
+            content()
+          } else if $isize > ${GCS_MAX_FILE_BYTES:33554432} {
+            throw("gzip object decompresses to %d bytes, above GCS_MAX_FILE_BYTES".format($isize.int64()))
+          } else {
+            content().decompress("gzip")
+          }
+          root = if $body.length() >= 3 && $body.slice(0, 3).encode("hex") == "efbbbf" {
+            $body.slice(3)
+          } else {
+            $body
+          }
+      # A stream of concatenated JSON values: covers NDJSON and a single
+      # object. Blank lines are skipped. Numbers are decoded as float64, so
+      # integers above 2^53 and amounts with more than 15-17 significant
+      # digits are rounded.
+      - unarchive:
+          format: json_documents
+      # Each JSON value becomes a list of events.
+      - mapping: |
+          root = if this.type() == "array" {
+            this
+          } else if this.type() == "object" && this.events.type() == "array" {
+            this.events
+          } else {
+            [this]
+          }
+      # Back to one message for the whole file, so that the events are
+      # validated and mapped together.
+      - archive:
+          format: json_array
+      - mapping: |
+          map lago_event {
+            let event = if this.type() == "object" && this.exists("event") { this.event } else { this }
+            # events-processor types these as strings and properties as an
+            # object: an event of another shape would be dropped there, after
+            # the file is acked.
+            root = if $event.type() != "object" {
+              throw("an event must be a JSON object, got %s".format($event.type()))
+            } else if $event.external_subscription_id.type() != "string" {
+              throw("external_subscription_id must be a string, got %s".format($event.external_subscription_id.type()))
+            } else if $event.transaction_id.type() != "string" {
+              throw("transaction_id must be a string, got %s".format($event.transaction_id.type()))
+            } else if $event.code.type() != "string" {
+              throw("code must be a string, got %s".format($event.code.type()))
+            } else if !["object", "null"].contains($event.properties.type()) {
+              throw("properties must be an object, got %s".format($event.properties.type()))
+            } else {
+              {}
+            }
+            root.organization_id = "${ORGANIZATION_ID}"
+            root.external_subscription_id = $event.external_subscription_id
+            root.transaction_id = $event.transaction_id
+            root.code = $event.code
+            root.timestamp = $event.timestamp
+            root.properties = $event.properties
+            root.ingested_at = timestamp_unix()
+            root.source = "gcs_connector"
+            root.source_metadata.api_post_processed = false
+            # events-processor reads this as a string: a JSON number fails to
+            # unmarshal and the event is dropped. format_json keeps plain
+            # decimals (1234567.891, not the 1.234567891e+06 that .string()
+            # gives).
+            root.precise_total_amount_cents = match $event.precise_total_amount_cents.type() {
+              "number" => $event.precise_total_amount_cents.format_json(no_indent: true).string(),
+              "string" => $event.precise_total_amount_cents,
+              _ => "0",
+            }
+          }
+          root = this.flatten().map_each(e -> e.apply("lago_event"))
+      - unarchive:
+          format: json_array
+
+output_resources:
+  - label: lago_redpanda_events_raw
+    kafka_franz:
+      seed_brokers: ["${KAFKA_BROKERS}"]
+      topic: "${KAFKA_TOPIC}"
+      tls:
+        enabled: ${KAFKA_TLS:true}
+      sasl:
+        - mechanism: SCRAM-SHA-512
+          username: "${KAFKA_USER}"
+          password: "${KAFKA_PASSWORD}"
+      batching:
+        count: ${KAFKA_BATCH_COUNT:100}
+        byte_size: ${KAFKA_BATCH_BYTE_SIZE:1000000}
+        period: ${KAFKA_BATCH_PERIOD:1s}
+      # Fail a record Kafka has not taken within this time (default: retry
+      # forever), so that the file is nacked and redelivered instead of
+      # outliving Pub/Sub's 60-minute ack extension and being processed twice
+      # at once.
+      record_delivery_timeout: ${KAFKA_RECORD_DELIVERY_TIMEOUT:5m}
+
+metrics:
+  prometheus: {}
+
+tests:
+  # /processor_resources/0: gcs_check_object_size
+  - name: "Object size within the limit"
+    target_processors: "/processor_resources/0"
+    environment:
+      GCS_MAX_FILE_BYTES: "1000"
+    input_batch:
+      - content: '{"name":"in/a.json","size":"1000"}'
+    output_batches:
+      - - json_equals: {name: "in/a.json", size: "1000"}
+  - name: "Object size above the limit fails"
+    target_processors: "/processor_resources/0"
+    environment:
+      GCS_MAX_FILE_BYTES: "1000"
+    input_batch:
+      - content: '{"name":"in/a.json","size":"1001"}'
+    output_batches:
+      - - bloblang: 'errored()'
+  - name: "A notification without the object size fails"
+    target_processors: "/processor_resources/0"
+    input_batch:
+      - content: '{"name":"in/a.json"}'
+    output_batches:
+      - - bloblang: 'errored()'
+  - name: "An object with Content-Encoding gzip fails"
+    target_processors: "/processor_resources/0"
+    input_batch:
+      - content: '{"name":"in/a.json","size":"10","contentEncoding":"gzip"}'
+    output_batches:
+      - - bloblang: 'errored()'
+
+  # /processor_resources/1: gcs_object_to_events
+  - name: "NDJSON file with a blank line"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: "{\"event\":{\"external_subscription_id\":\"s\",\"transaction_id\":\"a\",\"code\":\"c\",\"timestamp\":1609459200,\"properties\":{\"k\":\"v\"},\"precise_total_amount_cents\":100}}\n\n{\"event\":{\"external_subscription_id\":\"s\",\"transaction_id\":\"b\",\"code\":\"c\"}}\n"
+    output_batches:
+      - - json_contains:
+            organization_id: "123"
+            external_subscription_id: "s"
+            transaction_id: "a"
+            code: "c"
+            timestamp: 1609459200
+            properties: {k: "v"}
+            source: "gcs_connector"
+            source_metadata: {api_post_processed: false}
+            precise_total_amount_cents: "100"
+        - json_contains: {transaction_id: "b", properties: null, precise_total_amount_cents: "0"}
+  - name: "Single pretty-printed bare event"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: "{\n  \"external_subscription_id\": \"s\",\n  \"transaction_id\": \"a\",\n  \"code\": \"c\"\n}\n"
+    output_batches:
+      - - json_contains: {transaction_id: "a"}
+  - name: "JSON array of events, with and without the envelope"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: '[{"event":{"external_subscription_id":"s","transaction_id":"a","code":"c"}},{"external_subscription_id":"s","transaction_id":"b","code":"c"}]'
+    output_batches:
+      - - json_contains: {transaction_id: "a"}
+        - json_contains: {transaction_id: "b"}
+  - name: "Batch API shape"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: '{"events":[{"external_subscription_id":"s","transaction_id":"a","code":"c"},{"external_subscription_id":"s","transaction_id":"b","code":"c"}]}'
+    output_batches:
+      - - json_contains: {transaction_id: "a"}
+        - json_contains: {transaction_id: "b"}
+  - name: "A leading UTF-8 BOM is dropped"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: "﻿{\"external_subscription_id\":\"s\",\"transaction_id\":\"a\",\"code\":\"c\"}\r\n"
+    output_batches:
+      - - json_contains: {transaction_id: "a"}
+  - name: "Gzipped NDJSON"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - file_content: ./testdata/events.ndjson.gz
+    output_batches:
+      - - json_contains: {transaction_id: "a", properties: {k: "v"}}
+        - json_contains: {transaction_id: "b"}
+  - name: "Gzip that decompresses above the limit fails before decompressing"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+      GCS_MAX_FILE_BYTES: "1000"
+    input_batch:
+      - file_content: ./testdata/large.ndjson.gz
+    output_batches:
+      - - bloblang: 'errored() && error().contains("decompresses to 2470 bytes")'
+  - name: "Amounts become strings, decimals kept plain"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: |
+          {"external_subscription_id":"s","transaction_id":"a","code":"c","precise_total_amount_cents":1234567.891}
+          {"external_subscription_id":"s","transaction_id":"b","code":"c","precise_total_amount_cents":"42.10"}
+          {"external_subscription_id":"s","transaction_id":"c","code":"c","precise_total_amount_cents":null}
+    output_batches:
+      - - json_contains: {transaction_id: "a", precise_total_amount_cents: "1234567.891"}
+        - json_contains: {transaction_id: "b", precise_total_amount_cents: "42.10"}
+        - json_contains: {transaction_id: "c", precise_total_amount_cents: "0"}
+  - name: "One invalid event fails the whole file"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: |
+          {"external_subscription_id":"s","transaction_id":"a","code":"c"}
+          {"external_subscription_id":"s","transaction_id":123,"code":"c"}
+    output_batches:
+      - - bloblang: 'error().contains("transaction_id must be a string, got number") && error().contains("element 1")'
+  - name: "Non-string ids, non-object properties and non-objects fail"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: '{"external_subscription_id":1,"transaction_id":"a","code":"c"}'
+      - content: '{"external_subscription_id":"s","transaction_id":"a","code":null}'
+      - content: '{"external_subscription_id":"s","transaction_id":"a","code":"c","properties":[1]}'
+      - content: '"not an event"'
+      - content: '{"event":null}'
+    output_batches:
+      - - bloblang: 'error().contains("external_subscription_id must be a string, got number")'
+        - bloblang: 'error().contains("code must be a string, got null")'
+        - bloblang: 'error().contains("properties must be an object, got array")'
+        - bloblang: 'error().contains("an event must be a JSON object, got string")'
+        - bloblang: 'error().contains("an event must be a JSON object, got null")'
+  - name: "Files of another shape fail"
+    target_processors: "/processor_resources/1"
+    environment:
+      ORGANIZATION_ID: "123"
+    input_batch:
+      - content: '{"data":[{"external_subscription_id":"s","transaction_id":"a","code":"c"}]}'
+      - content: '[{"events":[{"external_subscription_id":"s","transaction_id":"a","code":"c"}]}]'
+    output_batches:
+      - - bloblang: 'error().contains("external_subscription_id must be a string, got null")'
+        - bloblang: 'error().contains("external_subscription_id must be a string, got null")'

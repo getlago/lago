@@ -3,7 +3,7 @@
 # Trimmed, hardened Redpanda Connect build for Lago's ingest connectors.
 #
 # Replaces `FROM docker.redpanda.com/redpandadata/connect:4.78.0`, which ships
-# every Redpanda Connect component. Lago's configs use four, and the unused
+# every Redpanda Connect component. Lago's configs use a handful, and the unused
 # ones brought their own CVEs: of the 14 critical / 30 high findings Wiz
 # reported on this image, every single one was a Go module compiled into the
 # vendor binary (detectionMethod=LIBRARY, zero OS packages) — including
@@ -15,7 +15,9 @@
 #
 # LICENSING: the components we link are Apache-2.0. Verified at v4.78.0 on
 # the implementing files — internal/impl/aws/input_sqs.go and
-# internal/impl/kafka both carry the Apache-2.0 header. The repo is
+# internal/impl/kafka both carry the Apache-2.0 header. internal/impl/gcp
+# (gcs.yml) re-checked at v4.120.0: every file is Apache-2.0, and its
+# enterprise/ subpackage is not imported by public/components/gcp. The repo is
 # dual-licensed (Apache-2.0 + Redpanda Community License) and declares no
 # repo-level licence, so re-check headers before adding a component.
 
@@ -31,7 +33,7 @@ ARG RUNTIME_IMAGE=ghcr.io/getlago/connectors-base:20261124-r2333@sha256:875a69e9
 # configs on a Connect bump (README).
 
 # Modules scanners flagged. The check below fails the build below these.
-ARG MIN_MODULE_VERSIONS="golang.org/x/crypto=v0.56.0 golang.org/x/net=v0.58.0 google.golang.org/grpc=v1.83.2 github.com/jackc/pgx/v5=v5.9.2"
+ARG MIN_MODULE_VERSIONS="golang.org/x/crypto=v0.56.0 golang.org/x/net=v0.58.0 google.golang.org/grpc=v1.83.2 github.com/jackc/pgx/v5=v5.9.2 github.com/go-jose/go-jose/v4=v4.1.6"
 
 # ---------------------------------------------------------------------------
 # Build stage — a tiny module that imports only the components we run.
