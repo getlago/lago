@@ -55,9 +55,13 @@ func StartProcessingProductEvents(ctx context.Context, config *Config) {
 		defer closeDB()
 	}
 
+	contractFlagStore, closeFlagStore := initContractFlagStore(ctx)
+	defer closeFlagStore()
+
 	productProcessor := product_processor.NewProductProcessor(
 		product_processor.NewEnrichmentService(productApiStore, config.Cache),
 		product_processor.NewProducerService(enrichedProducer, inAdvanceProducer, deadLetterQueue),
+		product_processor.NewContractRefreshService(contractFlagStore),
 	)
 
 	maxAge := retryMaxAge()
@@ -80,4 +84,30 @@ func StartProcessingProductEvents(ctx context.Context, config *Config) {
 	slog.Info("Starting product event consumer")
 	cg.Start(ctx)
 	slog.Info("Product event processor stopped")
+}
+
+// initContractFlagStore opens the Redis store contracts are flagged into, and returns the
+// function closing it. Without LAGO_REDIS_STORE_URL, it returns no store: the events of
+// this pipeline then do not wake the alerts of their contract.
+func initContractFlagStore(ctx context.Context) (models.Flagger, func()) {
+	if os.Getenv(envLagoRedisStoreURL) == "" {
+		return nil, func() {}
+	}
+
+	flagStore, err := newFlagStore("contract_refreshed_v1")
+	if err != nil {
+		slog.Error("Error creating the flag store, contract refresh disabled", slog.String("error", err.Error()))
+		utils.CaptureError(err)
+		return nil, func() {}
+	}
+
+	// The store is kept when Redis can't be reached: go-redis dials again on the next
+	// flag, so a Redis outage during a deploy doesn't disable flagging until the next
+	// restart. Until Redis is back, a failed flag doesn't fail its event.
+	if err := flagStore.Ping(ctx); err != nil {
+		slog.Error("Error connecting to the flag store", slog.String("error", err.Error()))
+		utils.CaptureError(err)
+	}
+
+	return flagStore, func() { _ = flagStore.Close() }
 }
