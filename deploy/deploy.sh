@@ -213,6 +213,11 @@ new_install=false
 if [ ! -f "$ENV_FILE" ] && volumes=$(docker volume ls -q --filter name=lago_postgres_data 2>/dev/null) && [ -z "$volumes" ]; then
     new_install=true
 fi
+# The bundled database takes POSTGRES_PASSWORD only when its volume is created, also when .env exists
+new_db=false
+if volumes=$(docker volume ls -q --filter name=lago_postgres_data 2>/dev/null) && [ -z "$volumes" ]; then
+    new_db=true
+fi
 
 # Download docker-compose file based on choice
 case "$selected_key" in
@@ -284,7 +289,7 @@ check_domain_dns() {
 
 # Check Env Vars depending on the deployment
 if [[ "$selected_key" == "Light" || "$selected_key" == "Production" ]]; then
-    mandatory_vars=("LAGO_DOMAIN" "LAGO_ACME_EMAIL" "PORTAINER_USER" "PORTAINER_PASSWORD")
+    mandatory_vars=("LAGO_DOMAIN" "LAGO_ACME_EMAIL")
     external_pg=false
     external_redis=false
 
@@ -360,6 +365,16 @@ if [[ "$selected_key" != "Quickstart" ]]; then
     fi
     # No column uses the deterministic key today, so a new value makes no data unreadable
     env_var_saved LAGO_ENCRYPTION_DETERMINISTIC_KEY || set_new_secret LAGO_ENCRYPTION_DETERMINISTIC_KEY 32
+    # Only a new bundled database: an existing one keeps the password it was created with
+    if [ "$external_pg" != true ] && ! env_var_saved POSTGRES_PASSWORD; then
+        if $new_db; then
+            set_new_secret POSTGRES_PASSWORD 32
+            echo "${GREEN}✅ Generated POSTGRES_PASSWORD.${NORMAL}"
+        else
+            echo "${YELLOW}⚠️  POSTGRES_PASSWORD is not set. The database keeps the password it was created with: \"changeme\" if you never set one.${NORMAL}"
+            echo "To change it, see https://github.com/getlago/lago/blob/main/deploy/README.md#postgres-password"
+        fi
+    fi
 
     missing_keys=()
     for var in LAGO_ENCRYPTION_PRIMARY_KEY LAGO_ENCRYPTION_KEY_DERIVATION_SALT; do
@@ -392,19 +407,21 @@ case "$selected_key" in
         ;;
     Local)
         echo "${CYAN}🚧 Running Local Docker Compose deployment...${NORMAL}"
-        docker compose -f docker-compose.local.yml up -d || docker-compose -f docker-compose.local.yml up -d &>/dev/null
+        # The template was saved as docker-compose.yml, which compose reads by default
+        docker compose --profile all up -d || docker-compose --profile all up -d &>/dev/null
         ;;
     Light)
         echo "${CYAN}🚧 Running Light Docker Compose deployment...${NORMAL}"
         
-        docker compose -f docker-compose.light.yml --profile "$profile" up -d &>/dev/null || \
-        docker-compose -f docker-compose.light.yml --profile "$profile" up -d &>/dev/null
+        docker compose --profile "$profile" up -d &>/dev/null || \
+        docker-compose --profile "$profile" up -d &>/dev/null
         ;;
     Production)
         echo "${CYAN}🚧 Running Production Docker Compose deployment...${NORMAL}"
 
-        docker compose -f docker-compose.production.yml --profile "$profile" up -d &>/dev/null || \
-        docker-compose -f docker-compose.production.yml --profile "$profile" up -d &>/dev/null
+        # --remove-orphans stops the Portainer container of an older install: it was public with docker.sock
+        docker compose --profile "$profile" up -d --remove-orphans &>/dev/null || \
+        docker-compose --profile "$profile" up -d --remove-orphans &>/dev/null
         ;;
 esac
 
