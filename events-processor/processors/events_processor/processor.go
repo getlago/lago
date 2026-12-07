@@ -2,141 +2,111 @@ package events_processor
 
 import (
 	"context"
-	"encoding/json"
-	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
-	"golang.org/x/sync/errgroup"
 
-	"github.com/getlago/lago/events-processor/config/tracing"
+	"github.com/getlago/lago/events-processor/config/kafka"
 	"github.com/getlago/lago/events-processor/models"
+	"github.com/getlago/lago/events-processor/processors/pipeline"
 	"github.com/getlago/lago/events-processor/utils"
 )
 
 type EventProcessor struct {
-	EnrichmentService *EventEnrichmentService
-	ProducerService   *EventProducerService
-	RefreshService    *SubscriptionRefreshService
+	EnrichmentService        *EventEnrichmentService
+	ProducerService          *EventProducerService
+	RefreshService           *SubscriptionRefreshService
+	AttributionValuesService *AttributionValuesService
 }
 
-func NewEventProcessor(enrichmentService *EventEnrichmentService, producerService *EventProducerService, refreshService *SubscriptionRefreshService) *EventProcessor {
+func NewEventProcessor(enrichmentService *EventEnrichmentService, producerService *EventProducerService, refreshService *SubscriptionRefreshService, attributionValuesService *AttributionValuesService) *EventProcessor {
 	return &EventProcessor{
-		EnrichmentService: enrichmentService,
-		ProducerService:   producerService,
-		RefreshService:    refreshService,
+		EnrichmentService:        enrichmentService,
+		ProducerService:          producerService,
+		RefreshService:           refreshService,
+		AttributionValuesService: attributionValuesService,
 	}
 }
 
-func (processor *EventProcessor) ProcessEvents(ctx context.Context, records []*kgo.Record) []*kgo.Record {
-	span := tracing.StartSpan(ctx, "PostProcess.ProcessEvents")
-	defer span.End()
-
-	span.SetAttribute("records.length", len(records))
-
-	g := errgroup.Group{}
-
-	var mu sync.Mutex
-	processedRecords := make([]*kgo.Record, 0)
-
-	for _, record := range records {
-		g.Go(func() error {
-			func(record *kgo.Record) {
-				sp := tracing.StartSpan(ctx, "PostProcess.ProcessOneEvent")
-				defer sp.End()
-
-				event := models.Event{}
-				err := json.Unmarshal(record.Value, &event)
-				if err != nil {
-					slog.Error("Error unmarshalling message", slog.String("error", err.Error()))
-					utils.CaptureError(err)
-
-					mu.Lock()
-					// If we fail to unmarshal the record, we should commit it as it will failed forever
-					processedRecords = append(processedRecords, record)
-					mu.Unlock()
-					return
-				}
-
-				result := processor.processEvent(ctx, &event)
-				if result.Failure() {
-					slog.Error(
-						result.ErrorMessage(),
-						slog.String("error_code", result.ErrorCode()),
-						slog.String("error", result.ErrorMsg()),
-					)
-
-					if result.IsCapturable() {
-						utils.CaptureErrorResultWithExtra(result, "event", event)
-					}
-
-					if result.IsRetryable() && time.Since(event.IngestedAt.Time()) < 12*time.Hour {
-						// For retryable errors, we should avoid commiting the record,
-						// It will be consumed again and reprocessed
-						// Events older than 12 hours should also be pushed dead letter queue
-						return
-					}
-
-					// Push failed records to the dead letter queue
-					processor.ProducerService.ProduceToDeadLetterQueue(ctx, event, result)
-				}
-
-				// Track processed records
-				mu.Lock()
-				processedRecords = append(processedRecords, record)
-				mu.Unlock()
-			}(record)
-
-			return nil
-		})
-	}
-
-	g.Wait()
-	return processedRecords
+// NewBatch prepares the records of one poll. A record failing with a retryable error is
+// retried until it is older than maxRetryAge.
+func (processor *EventProcessor) NewBatch(records []*kgo.Record, maxRetryAge time.Duration) kafka.RecordBatch {
+	return pipeline.NewBatch(
+		records,
+		"PostProcess.ProcessEvents",
+		func(ctx context.Context, event *models.Event, progress *pipeline.Progress) utils.AnyResult {
+			return processor.processEvent(ctx, event, progress)
+		},
+		processor.ProducerService.ProduceToDeadLetterQueue,
+		maxRetryAge,
+	)
 }
 
-func (processor *EventProcessor) processEvent(ctx context.Context, event *models.Event) utils.Result[*models.EnrichedEvent] {
-	errgroup := errgroup.Group{}
-	defer errgroup.Wait()
-
-	enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
-	if enrichedEventResult.Failure() {
-		return failedResult(enrichedEventResult, enrichedEventResult.ErrorCode(), enrichedEventResult.ErrorMessage())
+// processEvent runs the lookups before producing anything, so that a failed lookup leaves nothing
+// to undo. The enriched event is then produced before the messages that make the API compute usage
+// including it. progress skips the steps an earlier attempt of the record already went through.
+func (processor *EventProcessor) processEvent(ctx context.Context, event *models.Event, progress *pipeline.Progress) utils.Result[*models.EnrichedEvent] {
+	enrichedEvent, produced := progress.Enriched().(*models.EnrichedEvent)
+	if !produced {
+		enrichedEventResult := processor.EnrichmentService.EnrichEvent(event)
+		if enrichedEventResult.Failure() {
+			return failedResult(enrichedEventResult, enrichedEventResult.ErrorCode(), enrichedEventResult.ErrorMessage())
+		}
+		enrichedEvent = enrichedEventResult.Value()
 	}
 
-	enrichedEvent := enrichedEventResult.Value()
+	notifiesAPI := enrichedEvent.Subscription != nil && event.NotAPIPostProcessed()
 
-	errgroup.Go(func() error {
-		processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent)
-		return nil
-	})
-
-	if enrichedEvent.Subscription != nil && event.NotAPIPostProcessed() {
+	if notifiesAPI && !progress.Done(pipeline.StepChargedInAdvance) {
 		payInAdvanceResult := processor.EnrichmentService.HasPayInAdvanceCharge(enrichedEvent)
 		if payInAdvanceResult.Failure() {
 			return failedResult(payInAdvanceResult, "fetch_pay_in_advance_charge", "Error fetching pay in advance charge")
 		}
 
-		if payInAdvanceResult.Value() {
-			errgroup.Go(func() error {
-				processor.ProducerService.ProduceChargedInAdvanceEvent(ctx, enrichedEvent)
-				return nil
-			})
+		if !payInAdvanceResult.Value() {
+			progress.Mark(pipeline.StepChargedInAdvance)
 		}
+	}
 
+	err := progress.Run(pipeline.StepEnriched, func() error {
+		if err := processor.ProducerService.ProduceEnrichedEvent(ctx, enrichedEvent); err != nil {
+			return err
+		}
+		progress.KeepEnriched(enrichedEvent)
+
+		// Reporting values must never delay the event, so it runs in the background.
+		go processor.AttributionValuesService.ReportAttributionValues(ctx, enrichedEvent)
+		return nil
+	})
+	if err != nil {
+		return pipeline.ProduceFailedResult[*models.EnrichedEvent](err, "produce_enriched_event", "Error producing enriched event")
+	}
+
+	if !notifiesAPI {
+		return utils.SuccessResult(enrichedEvent)
+	}
+
+	inAdvanceErr := progress.Run(pipeline.StepChargedInAdvance, func() error {
+		return processor.ProducerService.ProduceChargedInAdvanceEvent(ctx, enrichedEvent)
+	})
+
+	// The enriched event is produced, so its usage is flagged even when its charged in advance
+	// event is not. A failed flag is returned first, so the record is retried with its push.
+	if !progress.Done(pipeline.StepFlagged) {
 		flagResult := processor.RefreshService.FlagSubscriptionRefresh(ctx, enrichedEvent)
 		if flagResult.Failure() {
 			return failedResult(flagResult, "flag_subscription_refresh", "Error flagging subscription refresh")
 		}
+		progress.Mark(pipeline.StepFlagged)
+	}
+
+	if inAdvanceErr != nil {
+		return pipeline.ProduceFailedResult[*models.EnrichedEvent](inAdvanceErr, "produce_charged_in_advance_event", "Error producing charged in advance event")
 	}
 
 	return utils.SuccessResult(enrichedEvent)
 }
 
 func failedResult(r utils.AnyResult, code string, message string) utils.Result[*models.EnrichedEvent] {
-	result := utils.FailedResult[*models.EnrichedEvent](r.Error()).AddErrorDetails(code, message)
-	result.Retryable = r.IsRetryable()
-	result.Capture = r.IsCapturable()
-	return result
+	return pipeline.FailedResult[*models.EnrichedEvent](r, code, message)
 }

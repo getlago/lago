@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -51,7 +52,8 @@ func TestToEnrichedEvent(t *testing.T) {
 
 		result := event.ToEnrichedEvent()
 		assert.False(t, result.Success())
-		assert.Equal(t, "strconv.ParseFloat: parsing \"2025-03-03 13:03:29\": invalid syntax", result.ErrorMsg())
+		assert.Contains(t, result.ErrorMsg(), "unsupported timestamp \"2025-03-03 13:03:29\": not a Unix timestamp")
+		assert.Contains(t, result.ErrorMsg(), "or RFC3339")
 		assert.False(t, result.Retryable)
 	})
 }
@@ -84,5 +86,27 @@ func TestNotAPIPostProcessed(t *testing.T) {
 
 		event.SourceMetadata.ApiPostProcess = false
 		assert.True(t, event.NotAPIPostProcessed())
+	})
+}
+
+func TestEnrichedEventAttributionLabelsJSON(t *testing.T) {
+	t.Run("With attribution labels", func(t *testing.T) {
+		event := EnrichedEvent{AttributionLabels: map[string]string{"user": "alice", "department": "rnd"}}
+
+		data, err := json.Marshal(event)
+		assert.NoError(t, err)
+
+		var payload map[string]any
+		assert.NoError(t, json.Unmarshal(data, &payload))
+		assert.Equal(t, map[string]any{"user": "alice", "department": "rnd"}, payload["attribution_labels"])
+	})
+
+	t.Run("Without attribution labels", func(t *testing.T) {
+		data, err := json.Marshal(EnrichedEvent{})
+		assert.NoError(t, err)
+
+		var payload map[string]any
+		assert.NoError(t, json.Unmarshal(data, &payload))
+		assert.NotContains(t, payload, "attribution_labels")
 	})
 }

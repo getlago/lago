@@ -1,5 +1,11 @@
 package utils
 
+import (
+	"errors"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
 type Result[T any] struct {
 	value     T
 	err       error
@@ -114,16 +120,23 @@ func FailedResult[T any](err error) Result[T] {
 	result := Result[T]{
 		err:       err,
 		Capture:   true,
-		Retryable: true,
+		Retryable: isRetryable(err),
 	}
 	return result
 }
 
 func FailedBoolResult(err error) Result[bool] {
-	result := Result[bool]{
-		err:       err,
-		Capture:   true,
-		Retryable: true,
+	return FailedResult[bool](err)
+}
+
+// isRetryable tells apart a Postgres error caused by the data of one record (SQLSTATE classes 22,
+// data exception, and 23, integrity violation), which fails the same way on every retry.
+func isRetryable(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || len(pgErr.Code) < 2 {
+		return true
 	}
-	return result
+
+	class := pgErr.Code[:2]
+	return class != "22" && class != "23"
 }

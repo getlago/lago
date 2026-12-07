@@ -87,6 +87,12 @@ on:
         type: string
         default: ''
 
+      app-client-id:
+        description: 'Client ID of a GitHub App that can read `repository`. With the app-private-key secret, the checkout uses a token of that App instead of repository-token.'
+        required: false
+        type: string
+        default: ''
+
       push:
         description: 'Push the built image(s) to the registry. Set false for PR-only validation builds.'
         required: false
@@ -99,6 +105,18 @@ on:
         type: string
         default: ''
 
+      build-timeout-minutes:
+        description: 'Time limit of one build attempt, in minutes. A registry download can stall without an error, and this stops the attempt.'
+        required: false
+        type: number
+        default: 360
+
+      retry-build:
+        description: 'Run the build again once when the first attempt fails or reaches build-timeout-minutes.'
+        required: false
+        type: boolean
+        default: false
+
     secrets:
       registry-user:
         description: 'Registry username or AWS Access Key ID'
@@ -110,6 +128,10 @@ on:
 
       repository-token:
         description: 'Repository token for github checkout'
+        required: false
+
+      app-private-key:
+        description: 'Private key of the GitHub App in app-client-id'
         required: false
 
       build-secrets:
@@ -189,12 +211,33 @@ jobs:
       metadata-version: ${{ steps.meta.outputs.version }}
 
     steps:
+      - name: Repository to check out
+        id: repo
+        if: inputs.app-client-id != ''
+        env:
+          REPOSITORY: ${{ inputs.repository || github.repository }}
+        run: |
+          echo "owner=${REPOSITORY%%/*}" >>"$GITHUB_OUTPUT"
+          echo "name=${REPOSITORY#*/}" >>"$GITHUB_OUTPUT"
+
+      # A read-only token for that repository only, valid for one hour.
+      - name: GitHub App token
+        id: app-token
+        if: inputs.app-client-id != ''
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.app-private-key }}
+          owner: ${{ steps.repo.outputs.owner }}
+          repositories: ${{ steps.repo.outputs.name }}
+          permission-contents: read
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
           repository: ${{ inputs.repository || github.repository }}
           ref: ${{ inputs.ref }}
-          token: ${{ secrets.repository-token || github.token }}
+          token: ${{ steps.app-token.outputs.token || secrets.repository-token || github.token }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -305,6 +348,25 @@ jobs:
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v5
+        timeout-minutes: ${{ inputs.build-timeout-minutes }}
+        continue-on-error: ${{ inputs.retry-build }}
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          target: ${{ inputs.target }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: ${{ inputs.build-args }}
+          secrets: ${{ secrets.build-secrets }}
+          outputs: type=image,name=${{ inputs.image-name }},push-by-digest=true,name-canonical=true,push=${{ inputs.push }}
+          cache-from: ${{ inputs.cache-type != 'disabled' && format('type=registry,ref={0}:buildcache-{1}', inputs.image-name, matrix.arch) || '' }}
+          cache-to: ${{ inputs.cache-type != 'disabled' && format('type=registry,ref={0}:buildcache-{1},mode=max', inputs.image-name, matrix.arch) || '' }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Build and push by digest (retry)
+        id: build-retry
+        if: inputs.retry-build && steps.build.outcome == 'failure'
+        uses: docker/build-push-action@v5
+        timeout-minutes: ${{ inputs.build-timeout-minutes }}
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.dockerfile }}
@@ -320,7 +382,7 @@ jobs:
       - name: Export digest
         run: |
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
+          digest="${{ steps.build-retry.outputs.digest || steps.build.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
