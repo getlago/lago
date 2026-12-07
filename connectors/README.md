@@ -124,6 +124,10 @@ gcloud pubsub subscriptions add-iam-policy-binding lago-connector --member="$PUB
 
 The connector's service account needs `roles/pubsub.subscriber` on the subscription and `roles/storage.objectViewer` on the bucket. It does not publish anywhere on GCP.
 
+### Rate limit
+
+`GCS_RATE_LIMIT` caps the events sent to the events topic per `GCS_RATE_LIMIT_INTERVAL` (default 1s), shared by every file in flight. Pub/Sub extends a notification's ack deadline while its file is processed, for at most 60 minutes: a file must be fully sent within that time, so keep its event count under `60 min × GCS_RATE_LIMIT / GCS_RATE_LIMIT_INTERVAL` (360k events at 100 per second). A slower file is redelivered and its events are sent again (deduplicated by `transaction_id`).
+
 ### Environment Variables
 
 |Environment Variable|Description|Required|
@@ -134,6 +138,8 @@ The connector's service account needs `roles/pubsub.subscriber` on the subscript
 |GCS_PREFIX|Only ingest objects whose name starts with this prefix, default: all|No|
 |GCS_MAX_FILE_BYTES|Largest file accepted, compressed and decompressed, default: 33554432 (32 MiB)|No|
 |GCS_MAX_OUTSTANDING_FILES|Files processed concurrently, default: 2|No|
+|GCS_RATE_LIMIT|Most events sent per `GCS_RATE_LIMIT_INTERVAL`, across all files in flight, default: no limit|No|
+|GCS_RATE_LIMIT_INTERVAL|Window of `GCS_RATE_LIMIT`, default: 1s|No|
 |GCP_CREDENTIALS_JSON|Service account key JSON, default: the environment's credentials|No|
 |ORGANIZATION_ID|Lago organization ID|Yes|
 |KAFKA_BROKERS|Redpanda Broker|Yes|

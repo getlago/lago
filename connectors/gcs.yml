@@ -45,6 +45,13 @@ pipeline:
         # once every event of the file is delivered.
         - resource: gcs_object_to_events
         - resource: lago_event_mapping
+        # Optional cap on the events sent per GCS_RATE_LIMIT_INTERVAL, shared
+        # by every file in flight. Unset: no limit.
+        - switch:
+            - check: '"${GCS_RATE_LIMIT:}" != ""'
+              processors:
+                - rate_limit:
+                    resource: gcs_events_rate_limit
 
 output:
   switch:
@@ -60,6 +67,13 @@ cache_resources:
     gcp_cloud_storage:
       bucket: "${GCS_BUCKET}"
       credentials_json: "${GCP_CREDENTIALS_JSON:}"
+
+rate_limit_resources:
+  # The count is only read when GCS_RATE_LIMIT is set (see the switch above).
+  - label: gcs_events_rate_limit
+    local:
+      count: ${GCS_RATE_LIMIT:1}
+      interval: ${GCS_RATE_LIMIT_INTERVAL:1s}
 
 processor_resources:
   # The file is read and decompressed whole, so its size is checked first:
