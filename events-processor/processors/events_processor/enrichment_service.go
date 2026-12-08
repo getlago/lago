@@ -2,6 +2,7 @@ package events_processor
 
 import (
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/getlago/lago/events-processor/cache"
@@ -55,6 +56,11 @@ func (s *EventEnrichmentService) EnrichEvent(event *models.Event) utils.Result[*
 		if enrichSubResult.Failure() {
 			return enrichSubResult
 		}
+
+		stampResult := s.enrichWithWalletStamp(enrichedEvent, sub)
+		if stampResult.Failure() {
+			return failedResult(stampResult, "fetch_wallet_stamp", "Error fetching wallet stamp")
+		}
 	}
 
 	labelsResult := s.enrichWithAttributionLabels(enrichedEvent, attributionProperties)
@@ -101,6 +107,49 @@ func (s *EventEnrichmentService) enrichWithAttributionLabels(enrichedEvent *mode
 
 	enrichedEvent.AttributionLabels = models.BuildAttributionLabels(typesResult.Value(), properties)
 	return utils.SuccessResult(true)
+}
+
+// enrichWithWalletStamp sets the target wallet code of an event sent without one, from the customer's
+// stamp history at the event timestamp. It runs only for organizations behind the feature flag, and
+// not with the deprecated in memory cache, which runs without the database.
+func (s *EventEnrichmentService) enrichWithWalletStamp(enrichedEvent *models.EnrichedEvent, sub *models.Subscription) utils.Result[bool] {
+	if s.apiStore == nil || enrichedEvent.BillableMetric == nil || !enrichedEvent.BillableMetric.HasTopPrioWalletStamping {
+		return utils.SuccessResult(false)
+	}
+
+	if sub.CustomerID == "" || hasTargetWalletCode(enrichedEvent.Properties) {
+		return utils.SuccessResult(false)
+	}
+
+	// A failed lookup is retried like the other enrichment lookups, so the event is not produced unstamped.
+	stampResult := s.apiStore.FetchWalletStamp(sub.CustomerID, enrichedEvent.Time)
+	if stampResult.Failure() {
+		return utils.FailedBoolResult(stampResult.Error())
+	}
+
+	walletCode := stampResult.Value()
+	if walletCode == nil {
+		return utils.SuccessResult(false)
+	}
+
+	// The properties map is the raw event's: copy it so the stamp does not reach the dead letter topic.
+	properties := make(map[string]any, len(enrichedEvent.Properties)+1)
+	maps.Copy(properties, enrichedEvent.Properties)
+	properties[models.TargetWalletCodeProperty] = *walletCode
+	enrichedEvent.Properties = properties
+
+	return utils.SuccessResult(true)
+}
+
+func hasTargetWalletCode(properties map[string]any) bool {
+	switch code := properties[models.TargetWalletCodeProperty].(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(code) != ""
+	default:
+		return true
+	}
 }
 
 func (s *EventEnrichmentService) enrichWithSubscription(enrichedEvent *models.EnrichedEvent, sub *models.Subscription) utils.Result[*models.EnrichedEvent] {

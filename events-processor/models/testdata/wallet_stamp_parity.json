@@ -1,0 +1,147 @@
+{
+  "description": "Shared fixtures: Go stamp query and RisingWave pick_wallet_stamp must return the same code. Pick the row with the greatest (effective_from, created_at, id) where effective_from <= the event timestamp truncated to milliseconds. A null wallet_code, or no row, means no stamp.",
+  "rows": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "wallet_code": "wallet_a",
+      "effective_from": "2026-01-01T00:00:00Z",
+      "created_at": "2025-12-31T23:58:00Z"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000003",
+      "wallet_code": "wallet_b",
+      "effective_from": "2026-01-01T00:02:00Z",
+      "created_at": "2026-01-01T00:00:05Z"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "wallet_code": "wallet_c",
+      "effective_from": "2026-01-01T00:02:00Z",
+      "created_at": "2026-01-01T00:00:06Z"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000004",
+      "wallet_code": null,
+      "effective_from": "2026-01-01T00:05:00Z",
+      "created_at": "2026-01-01T00:03:00Z"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000005",
+      "wallet_code": "wallet_d",
+      "effective_from": "2026-01-01T00:07:00Z",
+      "created_at": "2026-01-01T00:05:00Z"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000006",
+      "wallet_code": "wallet_e",
+      "effective_from": "2026-01-01T00:07:00Z",
+      "created_at": "2026-01-01T00:05:00Z"
+    }
+  ],
+  "cases": [
+    {
+      "name": "before the first row",
+      "event_timestamp": "2025-12-31T23:59:59.999Z",
+      "expected": null
+    },
+    {
+      "name": "exactly at effective_from",
+      "event_timestamp": "2026-01-01T00:00:00.000Z",
+      "expected": "wallet_a"
+    },
+    {
+      "name": "1 ms before the next row",
+      "event_timestamp": "2026-01-01T00:01:59.999Z",
+      "expected": "wallet_a"
+    },
+    {
+      "name": "RFC3339 sub-ms truncates to ms",
+      "event_timestamp": "2026-01-01T00:01:59.9999Z",
+      "expected": "wallet_a"
+    },
+    {
+      "name": "tie on effective_from, later created_at wins",
+      "event_timestamp": "2026-01-01T00:02:00.000Z",
+      "expected": "wallet_c"
+    },
+    {
+      "name": "nil row in effect",
+      "event_timestamp": "2026-01-01T00:05:30.000Z",
+      "expected": null
+    },
+    {
+      "name": "tie on effective_from and created_at, greater id wins",
+      "event_timestamp": "2026-01-01T00:07:00.000Z",
+      "expected": "wallet_e"
+    },
+    {
+      "name": "numeric epoch seconds with fraction",
+      "event_timestamp": 1767225720.5,
+      "expected": "wallet_c"
+    }
+  ],
+  "no_rows_case": {
+    "name": "customer with zero rows",
+    "event_timestamp": "2026-01-01T00:03:00.000Z",
+    "expected": null
+  },
+  "blank_code_cases": {
+    "description": "Client code check: stamp only when the key is absent, JSON null, or a string of whitespace only (Unicode whitespace, like Ruby blank?). Any other value is kept and never stamped.",
+    "cases": [
+      {
+        "name": "absent",
+        "properties": {},
+        "stamps": true
+      },
+      {
+        "name": "json null",
+        "properties": {
+          "target_wallet_code": null
+        },
+        "stamps": true
+      },
+      {
+        "name": "empty string",
+        "properties": {
+          "target_wallet_code": ""
+        },
+        "stamps": true
+      },
+      {
+        "name": "spaces",
+        "properties": {
+          "target_wallet_code": "  "
+        },
+        "stamps": true
+      },
+      {
+        "name": "tab and newline",
+        "properties": {
+          "target_wallet_code": "\t\n"
+        },
+        "stamps": true
+      },
+      {
+        "name": "client code",
+        "properties": {
+          "target_wallet_code": "wallet_b"
+        },
+        "stamps": false
+      },
+      {
+        "name": "number",
+        "properties": {
+          "target_wallet_code": 5
+        },
+        "stamps": false
+      },
+      {
+        "name": "false",
+        "properties": {
+          "target_wallet_code": false
+        },
+        "stamps": false
+      }
+    ]
+  }
+}
