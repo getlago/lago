@@ -4,7 +4,6 @@ import (
 	"maps"
 	"time"
 
-	"github.com/getlago/lago/events-processor/cache"
 	"github.com/getlago/lago/events-processor/models"
 	"github.com/getlago/lago/events-processor/processors/pipeline"
 	"github.com/getlago/lago/events-processor/utils"
@@ -12,21 +11,17 @@ import (
 
 type EventEnrichmentService struct {
 	apiStore *models.ApiStore
-	memCache *cache.Cache
 }
 
-func NewEventEnrichmentService(apiStore *models.ApiStore, memCache *cache.Cache) *EventEnrichmentService {
-	return &EventEnrichmentService{
-		apiStore: apiStore,
-		memCache: memCache,
-	}
+func NewEventEnrichmentService(apiStore *models.ApiStore) *EventEnrichmentService {
+	return &EventEnrichmentService{apiStore: apiStore}
 }
 
 func (s *EventEnrichmentService) EnrichEvent(event *models.Event) utils.Result[*models.EnrichedEvent] {
 	// Labels come from the properties as sent, before a custom expression overwrites the metric field.
 	attributionProperties := maps.Clone(event.Properties)
 
-	enrichedEventResult := pipeline.NewBillableMetricEnricher(s.apiStore, s.memCache).Enrich(event)
+	enrichedEventResult := pipeline.NewBillableMetricEnricher(s.apiStore).Enrich(event)
 	if enrichedEventResult.Failure() {
 		return enrichedEventResult
 	}
@@ -71,25 +66,17 @@ func (s *EventEnrichmentService) HasPayInAdvanceCharge(enrichedEvent *models.Enr
 		return utils.SuccessResult(false)
 	}
 
-	if s.memCache != nil {
-		return s.memCache.HasPayInAdvanceCharge(enrichedEvent.OrganizationID, enrichedEvent.PlanID, enrichedEvent.BillableMetric.ID)
-	}
-
 	return s.apiStore.HasPayInAdvanceCharge(enrichedEvent.OrganizationID, enrichedEvent.PlanID, enrichedEvent.BillableMetric.ID)
 }
 
 func (s *EventEnrichmentService) fetchSubscription(event *models.Event, timestamp time.Time) utils.Result[*models.Subscription] {
-	if s.memCache != nil {
-		return s.memCache.SearchSubscriptions(event.OrganizationID, event.ExternalSubscriptionID, timestamp)
-	}
 	return s.apiStore.FetchSubscription(event.OrganizationID, event.ExternalSubscriptionID, timestamp)
 }
 
 // enrichWithAttributionLabels stamps the account tree labels of the event. The billable metric tells
 // whether the organization has usage attribution types, so organizations without them skip the lookup.
-// Events processed with the deprecated in memory cache, which runs without the database, get no labels.
 func (s *EventEnrichmentService) enrichWithAttributionLabels(enrichedEvent *models.EnrichedEvent, properties map[string]any) utils.Result[bool] {
-	if s.apiStore == nil || enrichedEvent.BillableMetric == nil || !enrichedEvent.BillableMetric.HasUsageAttributionTypes {
+	if enrichedEvent.BillableMetric == nil || !enrichedEvent.BillableMetric.HasUsageAttributionTypes {
 		return utils.SuccessResult(false)
 	}
 

@@ -11,18 +11,18 @@ import (
 
 	"github.com/getsentry/sentry-go"
 
-	"github.com/getlago/lago/events-processor/cache"
 	"github.com/getlago/lago/events-processor/config/tracing"
 	"github.com/getlago/lago/events-processor/processors"
 	"github.com/getlago/lago/events-processor/utils"
 )
 
 const (
-	envEnv                 = "ENV"
-	envSentryDsn           = "SENTRY_DSN"
-	envUseMemoryCache      = "LAGO_USE_MEMORY_CACHE"
-	envDebeziumTopicPrefix = "LAGO_DEBEZIUM_TOPIC_PREFIX"
-	envPipeline            = "LAGO_EVENTS_PROCESSOR_PIPELINE"
+	envEnv       = "ENV"
+	envSentryDsn = "SENTRY_DSN"
+	envPipeline  = "LAGO_EVENTS_PROCESSOR_PIPELINE"
+
+	pipelineEvents        = "events"
+	pipelineProductEvents = "product_events"
 )
 
 func main() {
@@ -33,9 +33,9 @@ func main() {
 
 	// Each pipeline runs in its own deployment, so a product events failure or
 	// backlog never holds back the subscription events.
-	pipeline := cache.Pipeline(utils.GetEnvOrDefault(envPipeline, string(cache.PipelineEvents)))
-	if pipeline != cache.PipelineEvents && pipeline != cache.PipelineProductEvents {
-		panic(fmt.Sprintf("%s must be %q or %q, got %q", envPipeline, cache.PipelineEvents, cache.PipelineProductEvents, pipeline))
+	pipeline := utils.GetEnvOrDefault(envPipeline, pipelineEvents)
+	if pipeline != pipelineEvents && pipeline != pipelineProductEvents {
+		panic(fmt.Sprintf("%s must be %q or %q, got %q", envPipeline, pipelineEvents, pipelineProductEvents, pipeline))
 	}
 
 	logLevel := slog.LevelInfo
@@ -45,7 +45,7 @@ func main() {
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: logLevel,
-	})).With("service", "post_process", "pipeline", string(pipeline))
+	})).With("service", "post_process", "pipeline", pipeline)
 	slog.SetDefault(logger)
 
 	setupGracefulShutdown(cancel)
@@ -71,31 +71,12 @@ func main() {
 
 	defer sentry.Flush(2 * time.Second)
 
-	var memCache *cache.Cache
-	if os.Getenv(envUseMemoryCache) == "true" {
-		memCache, err = cache.NewCache(cache.CacheConfig{
-			Context:             ctx,
-			DebeziumTopicPrefix: os.Getenv(envDebeziumTopicPrefix),
-			Pipeline:            pipeline,
-		})
-		if err != nil {
-			utils.LogAndPanic(err, "Error creating the cache")
-		}
-		defer memCache.Close()
-
-		memCache.LoadInitialSnapshot()
-		if err := memCache.ConsumeChanges(); err != nil {
-			utils.LogAndPanic(err, "Error starting cache consumers")
-		}
-	}
-
 	config := &processors.Config{
 		TracerProvider: tracerProvider,
-		Cache:          memCache,
 	}
 
 	// start processing events & loop forever
-	if pipeline == cache.PipelineProductEvents {
+	if pipeline == pipelineProductEvents {
 		processors.StartProcessingProductEvents(ctx, config)
 	} else {
 		processors.StartProcessingEvents(ctx, config)

@@ -1,7 +1,6 @@
 package product_processor
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -12,7 +11,6 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"gorm.io/gorm"
 
-	"github.com/getlago/lago/events-processor/cache"
 	"github.com/getlago/lago/events-processor/config/kafka"
 	"github.com/getlago/lago/events-processor/models"
 	"github.com/getlago/lago/events-processor/tests"
@@ -20,14 +18,6 @@ import (
 )
 
 const orgID = "1a901a90-1a90-1a90-1a90-1a901a901a90"
-
-var testModes = []struct {
-	name     string
-	useCache bool
-}{
-	{"WithCache", true},
-	{"WithoutCache", false},
-}
 
 func buildEvent() models.ProductEvent {
 	return models.ProductEvent{
@@ -61,46 +51,8 @@ func eventRecord(t *testing.T, offset int64, event models.ProductEvent) *kgo.Rec
 	return &kgo.Record{Value: data, Offset: offset}
 }
 
-// DataStore abstracts cache vs DB mock setup
-type DataStore interface {
-	SetBillableMetric(bm *models.BillableMetric)
-	ExpectBillableMetricNotFound()
-	ExpectAdvanceRateCard(found bool)
-	ExpectAdvanceRateCardError()
-}
-
-// advanceRateCards mocks the advance rate card lookup, which reads PostgreSQL with or
-// without the memory cache.
-type advanceRateCards struct {
-	mock *tests.MockedStore
-}
-
-func (s advanceRateCards) ExpectAdvanceRateCard(found bool) {
-	rows := sqlmock.NewRows([]string{"id"})
-	if found {
-		rows.AddRow("crc123")
-	}
-	s.mock.SQLMock.ExpectQuery(".* FROM contract_rate_cards.*").WillReturnRows(rows)
-}
-
-func (s advanceRateCards) ExpectAdvanceRateCardError() {
-	s.mock.SQLMock.ExpectQuery(".* FROM contract_rate_cards.*").WillReturnError(errors.New("connection refused"))
-}
-
-type CacheDataStore struct {
-	advanceRateCards
-	cache *cache.Cache
-	t     *testing.T
-}
-
-func (s *CacheDataStore) SetBillableMetric(bm *models.BillableMetric) {
-	require.True(s.t, s.cache.SetBillableMetric(bm).Success())
-}
-
-func (s *CacheDataStore) ExpectBillableMetricNotFound() {}
-
+// MockDataStore mocks the database lookups of the pipeline.
 type MockDataStore struct {
-	advanceRateCards
 	mock *tests.MockedStore
 	t    *testing.T
 }
@@ -116,6 +68,18 @@ func (s *MockDataStore) ExpectBillableMetricNotFound() {
 	s.mock.SQLMock.ExpectQuery(".*").WillReturnError(gorm.ErrRecordNotFound)
 }
 
+func (s *MockDataStore) ExpectAdvanceRateCard(found bool) {
+	rows := sqlmock.NewRows([]string{"id"})
+	if found {
+		rows.AddRow("crc123")
+	}
+	s.mock.SQLMock.ExpectQuery(".* FROM contract_rate_cards.*").WillReturnRows(rows)
+}
+
+func (s *MockDataStore) ExpectAdvanceRateCardError() {
+	s.mock.SQLMock.ExpectQuery(".* FROM contract_rate_cards.*").WillReturnError(errors.New("connection refused"))
+}
+
 type testProducers struct {
 	enriched   *tests.MockMessageProducer
 	inAdvance  *tests.MockMessageProducer
@@ -126,55 +90,33 @@ type testEnv struct {
 	Processor *ProductProcessor
 	Producers testProducers
 	FlagStore *tests.MockFlagStore
-	DataStore DataStore
+	DataStore *MockDataStore
 	Cleanup   func()
 }
 
-func setupTestEnv(t *testing.T, useCache bool) *testEnv {
-	return newTestEnv(t, useCache, false)
+func setupTestEnv(t *testing.T) *testEnv {
+	return newTestEnv(t, false)
 }
 
 // setupTestEnvChargingInAdvance runs the pipeline with the in advance topic configured.
-func setupTestEnvChargingInAdvance(t *testing.T, useCache bool) *testEnv {
-	return newTestEnv(t, useCache, true)
+func setupTestEnvChargingInAdvance(t *testing.T) *testEnv {
+	return newTestEnv(t, true)
 }
 
 // setupTestEnvWithoutFlagStore runs the pipeline without the Redis store, so no
 // contract is flagged for refresh.
-func setupTestEnvWithoutFlagStore(t *testing.T, useCache bool) *testEnv {
-	env := newTestEnv(t, useCache, false)
+func setupTestEnvWithoutFlagStore(t *testing.T) *testEnv {
+	env := newTestEnv(t, false)
 	env.Processor.RefreshService = NewContractRefreshService(nil)
 	env.FlagStore = nil
 
 	return env
 }
 
-func newTestEnv(t *testing.T, useCache bool, chargesInAdvance bool) *testEnv {
-	var memCache *cache.Cache
-	var dataStore DataStore
-
-	mockedStore, deleteFunc := tests.SetupMockStore(t)
-	cleanup := deleteFunc
-
-	// As in production, the cache mode opens no database unless it charges in advance.
-	var apiStore *models.ApiStore
-	if !useCache || chargesInAdvance {
-		apiStore = models.NewApiStore(mockedStore.DB)
-	}
-
-	if useCache {
-		memCache, _ = cache.NewCache(cache.CacheConfig{
-			Context:  context.Background(),
-			Pipeline: cache.PipelineProductEvents,
-		})
-		dataStore = &CacheDataStore{advanceRateCards: advanceRateCards{mock: mockedStore}, cache: memCache, t: t}
-		cleanup = func() {
-			memCache.Close()
-			deleteFunc()
-		}
-	} else {
-		dataStore = &MockDataStore{advanceRateCards: advanceRateCards{mock: mockedStore}, mock: mockedStore, t: t}
-	}
+func newTestEnv(t *testing.T, chargesInAdvance bool) *testEnv {
+	mockedStore, cleanup := tests.SetupMockStore(t)
+	apiStore := models.NewApiStore(mockedStore.DB)
+	dataStore := &MockDataStore{mock: mockedStore, t: t}
 
 	producers := testProducers{
 		enriched:   &tests.MockMessageProducer{},
@@ -191,7 +133,7 @@ func newTestEnv(t *testing.T, useCache bool, chargesInAdvance bool) *testEnv {
 
 	return &testEnv{
 		Processor: NewProductProcessor(
-			NewEnrichmentService(apiStore, memCache),
+			NewEnrichmentService(apiStore),
 			NewProducerService(producers.enriched, inAdvanceProducer, producers.deadLetter),
 			NewContractRefreshService(flagStore),
 		),
