@@ -92,6 +92,16 @@ services:
     <<: *postgres-image
     container_name: lago-db
     restart: unless-stopped
+    # pg_partman_bgw creates the next partitions every hour. Without it, rows go to the
+    # default partition once the premade ones run out.
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_partman_bgw
+      - -c
+      - pg_partman_bgw.dbname=${POSTGRES_DB:-lago}
+      - -c
+      - pg_partman_bgw.role=${POSTGRES_USER:-lago}
     healthcheck:
       test:
         [

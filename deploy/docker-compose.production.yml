@@ -92,7 +92,9 @@ services:
       - "--entrypoints.websecure.address=:443"
       - "--certificatesresolvers.letsencrypt.acme.tlschallenge=true"
       - "--certificatesresolvers.letsencrypt.acme.email=${LAGO_ACME_EMAIL:-your_email@example.com}"
-      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
+      # Not acme.json: older files used the staging CA, and Traefik keeps serving the
+      # certificates stored there until they are due for renewal.
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme-production.json"
     ports:
       - 8080:8080
       - 443:443
@@ -104,6 +106,16 @@ services:
     <<: *postgres-image
     container_name: lago-db
     restart: unless-stopped
+    # pg_partman_bgw creates the next partitions every hour. Without it, rows go to the
+    # default partition once the premade ones run out.
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_partman_bgw
+      - -c
+      - pg_partman_bgw.dbname=${POSTGRES_DB:-lago}
+      - -c
+      - pg_partman_bgw.role=${POSTGRES_USER:-lago}
     healthcheck:
       test:
         [
@@ -162,12 +174,24 @@ services:
       - -e
       - |
         dir = "config/keys"
-        unless File.exist?("#{dir}/private.pem")
-          key = OpenSSL::PKey::RSA.new(2048)
-          File.write("#{dir}/private.pem", key.to_pem, perm: 0o600)
-          File.write("#{dir}/public.pem", key.public_key.to_pem, perm: 0o644)
+        priv = "#{dir}/private.pem"
+        pub = "#{dir}/public.pem"
+        # The API reads private.pem before LAGO_RSA_PRIVATE_KEY: a file written
+        # here would replace a key set in the variable.
+        if ENV.fetch("LAGO_RSA_PRIVATE_KEY", "").empty?
+          # Write to a temporary file, then rename: a stopped run leaves no partial key.
+          unless File.size?(priv)
+            File.write("#{priv}.tmp", OpenSSL::PKey::RSA.new(2048).to_pem, perm: 0o600)
+            File.rename("#{priv}.tmp", priv)
+          end
+          unless File.size?(pub)
+            File.write("#{pub}.tmp", OpenSSL::PKey::RSA.new(File.read(priv)).public_key.to_pem, perm: 0o644)
+            File.rename("#{pub}.tmp", pub)
+          end
         end
         FileUtils.chown_R(65532, 65532, dir)
+    environment:
+      LAGO_RSA_PRIVATE_KEY: ${LAGO_RSA_PRIVATE_KEY:-}
     volumes:
       - lago_rsa_data:/app/config/keys
     profiles:
