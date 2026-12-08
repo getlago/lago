@@ -8,7 +8,7 @@ volumes:
   portainer_data:
 
 x-postgres-image: &postgres-image
-  image: getlago/postgres-partman:15.20-alpine
+  image: ghcr.io/getlago/postgres-partman:20261208-r3263
 x-redis-image: &redis-image
   image: redis:7-alpine
 x-backend-image: &backend-image
