@@ -8,7 +8,7 @@ volumes:
   portainer_data:
 
 x-postgres-image: &postgres-image
-  image: postgres:15-alpine
+  image: getlago/postgres-partman:15.20-alpine
 x-redis-image: &redis-image
   image: redis:7-alpine
 x-backend-image: &backend-image
@@ -82,7 +82,7 @@ x-frontend-environment: &frontend-env
 
 services:
   traefik:
-    image: traefik:v3.3
+    image: traefik:v3.8.1
     container_name: lago-traefik
     restart: unless-stopped
     command:
@@ -93,7 +93,6 @@ services:
       - "--certificatesresolvers.letsencrypt.acme.tlschallenge=true"
       - "--certificatesresolvers.letsencrypt.acme.email=${LAGO_ACME_EMAIL:-your_email@example.com}"
       - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
-      - "--certificatesresolvers.letsencrypt.acme.caServer=https://acme-staging-v02.api.letsencrypt.org/directory"
     ports:
       - 8080:8080
       - 443:443
@@ -152,7 +151,23 @@ services:
   rsa-keys:
     <<: *backend-image
     container_name: lago-rsa-keys
-    command: ["./scripts/generate.rsa.sh"]
+    # scripts/generate.rsa.sh calls openssl, which the API image no longer has. Ruby has OpenSSL.
+    # Root: the volume is created root-owned, and older images wrote the keys as root. The API runs
+    # as uid 65532, so the keys are given to it on every start.
+    user: "0:0"
+    command:
+      - ruby
+      - -ropenssl
+      - -rfileutils
+      - -e
+      - |
+        dir = "config/keys"
+        unless File.exist?("#{dir}/private.pem")
+          key = OpenSSL::PKey::RSA.new(2048)
+          File.write("#{dir}/private.pem", key.to_pem, perm: 0o600)
+          File.write("#{dir}/public.pem", key.public_key.to_pem, perm: 0o644)
+        end
+        FileUtils.chown_R(65532, 65532, dir)
     volumes:
       - lago_rsa_data:/app/config/keys
     profiles:
@@ -169,6 +184,9 @@ services:
       db:
         condition: service_healthy
         restart: true
+        required: false
+      rsa-keys:
+        condition: service_completed_successfully
         required: false
     command: ["./scripts/migrate.sh"]
     volumes:
@@ -356,7 +374,7 @@ services:
         condition: service_healthy
         restart: true
         required: false
-    command: ["./scripts/start.pdf.worker.sh"]
+    command: ["./scripts/start.pdfs.worker.sh"]
     healthcheck:
       test: curl -f http://localhost:8080 || exit 1
       interval: 10s
