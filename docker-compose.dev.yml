@@ -51,7 +51,7 @@ services:
       - ./scripts/pg-init-scripts:/docker-entrypoint-initdb.d
       - postgres_data_dev:/data/postgres
     ports:
-      - 5432:5432
+      - 127.0.0.1:5432:5432
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lago}"]
       interval: 10s
@@ -75,7 +75,7 @@ services:
     volumes:
       - redis_data_dev:/data
     ports:
-      - 6379:6379
+      - 127.0.0.1:6379:6379
     healthcheck:
       test: ["CMD-SHELL", "redis-cli $${REDIS_PASSWORD:+-a \"$$REDIS_PASSWORD\"} ping"]
       interval: 10s
@@ -421,8 +421,8 @@ services:
     volumes:
       - redpanda_data_dev:/var/lib/redpanda/data
     ports:
-      - 9092:9092
-      - 19092:19092
+      - 127.0.0.1:9092:9092
+      - 127.0.0.1:19092:19092
     healthcheck:
       test: ["CMD", "curl", "http://localhost:9644/v1/status/ready"]
       interval: 10s
@@ -486,7 +486,7 @@ services:
     volumes:
       - ./extra/kafka-connect:/opt/kafka/connect-plugins
     ports:
-      - 8083:8083
+      - 127.0.0.1:8083:8083
     environment:
       CONNECT_CONFIGURATION: |
         key.converter=org.apache.kafka.connect.converters.ByteArrayConverter
@@ -522,7 +522,7 @@ services:
       - ./extra/clickhouse/config.d/config.xml:/etc/clickhouse-server/config.d/config.xml
       - ./extra/clickhouse/users.d/users.xml:/etc/clickhouse-server/users.d/users.xml
     ports:
-      - 9000:9000
+      - 127.0.0.1:9000:9000
       # - 8123:8123
     healthcheck:
       test:

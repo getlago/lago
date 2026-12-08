@@ -86,7 +86,6 @@ docker compose --profile all up -d
 This configuration provide Traefik as a reverse proxy to ease your deployment.
 It supports SSL wth Let's Encrypt. :warning: You need a valid domain (with at least one A or AAA record)!
 It also adds multiple services that will help your to handle more load.
-Portainer is also packed to help you scale services and manage your Lago stack.
 
 1. Get the docker compose file
 
@@ -101,8 +100,6 @@ curl -o docker-compose.yml https://raw.githubusercontent.com/getlago/lago/main/d
 ```bash
 LAGO_DOMAIN=domain.tld
 LAGO_ACME_EMAIL=email@domain.tld
-PORTAINER_USER=lago
-PORTAINER_PASSWORD=changeme
 ```
 
 3. Generate the secrets. If this install already has data, read [Secrets](#secrets) first: new encryption keys make that data unreadable.
@@ -126,6 +123,12 @@ docker compose --profile all up
 
 # If you want to run it in the background
 docker compose --profile all up -d
+```
+
+An older version of this file ran Portainer on a public route. When you upgrade such an install, add `--remove-orphans` once: it stops and removes the old Portainer container.
+
+```bash
+docker compose --profile all up -d --remove-orphans
 ```
 
 
@@ -224,7 +227,26 @@ The backend services need these secrets. The compose files have no default for t
 | `LAGO_ENCRYPTION_DETERMINISTIC_KEY` | Reserved for deterministic encryption. No column uses it today | Nothing today |
 | `LAGO_ENCRYPTION_KEY_DERIVATION_SALT` | Derives the encryption keys | The encrypted data becomes unreadable |
 
-`deploy.sh` and the commands in the sections above generate each secret once and keep it in `.env`. Keep a backup of `.env`: you cannot recover encrypted data without it.
+`deploy.sh` and the commands in the sections above generate each secret once and keep it in `.env`. `deploy.sh` also generates `POSTGRES_PASSWORD`, see [Postgres password](#postgres-password). Keep a backup of `.env`: you cannot recover encrypted data without it.
+
+#### Postgres password
+
+The bundled database takes `POSTGRES_PASSWORD` only when it is created. If `POSTGRES_PASSWORD` is not set at that time, the password is `changeme`. Changing `.env` later does not change the password of the database: Lago then cannot connect.
+
+- New install: add the password to `.env` before the first start.
+
+  ```bash
+  grep -q '^POSTGRES_PASSWORD=.' .env || echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" >> .env
+  ```
+
+- Existing database: change the password in the database first, then put the same value in `.env`.
+
+  ```bash
+  NEW_PASSWORD=$(openssl rand -hex 32)
+  echo "ALTER USER CURRENT_USER PASSWORD '$NEW_PASSWORD';" | docker compose --profile all exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+  grep -v '^POSTGRES_PASSWORD=' .env > .env.new && echo "POSTGRES_PASSWORD=$NEW_PASSWORD" >> .env.new && chmod 600 .env.new && mv .env.new .env
+  docker compose --profile all up -d
+  ```
 
 #### Upgrade an install that used the old defaults
 

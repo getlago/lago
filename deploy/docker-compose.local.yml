@@ -99,8 +99,9 @@ services:
       POSTGRES_SCHEMA: public
     volumes:
       - lago_postgres_data:/data/postgres
+    # Bound to localhost only: a published port skips the host firewall.
     ports:
-      - ${POSTGRES_PORT:-5432}:${POSTGRES_PORT:-5432}
+      - 127.0.0.1:${POSTGRES_PORT:-5432}:${POSTGRES_PORT:-5432}
     profiles:
       - all
       - all-no-redis
@@ -118,8 +119,9 @@ services:
     command: --port ${REDIS_PORT:-6379}
     volumes:
       - lago_redis_data:/data
+    # Bound to localhost only: a published port skips the host firewall.
     ports:
-      - ${REDIS_PORT:-6379}:${REDIS_PORT:-6379}
+      - 127.0.0.1:${REDIS_PORT:-6379}:${REDIS_PORT:-6379}
     profiles:
       - all
       - all-no-pg
