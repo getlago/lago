@@ -3,7 +3,7 @@
   "extends": [
     "github>getlago/lago-packages//renovate/lago-bases-only"
   ],
-  "enabledManagers": ["dockerfile", "gomod"],
+  "enabledManagers": ["dockerfile", "docker-compose", "gomod"],
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "description": "Every Go security fix, any module, direct or indirect. Add no match* filter here. Routine updates stay off: the preset disables them.",

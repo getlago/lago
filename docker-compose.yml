@@ -4,7 +4,7 @@ volumes:
   lago_storage_data:
 
 x-postgres-image: &postgres-image
-  image: getlago/postgres-partman:15.0-alpine
+  image: ghcr.io/getlago/postgres-partman:20261208-r3263
 x-redis-image: &redis-image
   image: redis:7-alpine
 x-backend-image: &backend-image
@@ -92,6 +92,16 @@ services:
     <<: *postgres-image
     container_name: lago-db
     restart: unless-stopped
+    # pg_partman_bgw creates the next partitions every hour. Without it, rows go to the
+    # default partition once the premade ones run out.
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_partman_bgw
+      - -c
+      - pg_partman_bgw.dbname=${POSTGRES_DB:-lago}
+      - -c
+      - pg_partman_bgw.role=${POSTGRES_USER:-lago}
     healthcheck:
       test:
         [

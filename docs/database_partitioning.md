@@ -248,4 +248,4 @@ LIMIT 10;
 
 ## Lago default setup
 
-The Lago Docker image (`getlago/postgres-partman`) ships with pg_partman pre-installed. The provided `scripts/postgresql.conf` already configures the `pg_partman_bgw` approach with hourly maintenance. No additional setup is required when using the default Docker Compose configuration.
+The Lago Postgres image (`ghcr.io/getlago/postgres-partman`) ships with pg_partman pre-installed. The Docker Compose files start Postgres with `pg_partman_bgw` and hourly maintenance: `docker-compose.dev.yml` through `scripts/postgresql.conf`, the other files through `-c` options on the `db` service. No additional setup is required.
