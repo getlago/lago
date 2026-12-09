@@ -85,9 +85,18 @@ type PartitionConsumer struct {
 	atomicQuitClosing sync.Once
 }
 
+// pollClient is the part of the Kafka client the poll loop uses. The real
+// client is a *kgo.Client; tests substitute a fake so they can inject fetch
+// errors that a live broker only produces on a transient failure.
+type pollClient interface {
+	PollRecords(ctx context.Context, maxRecords int) kgo.Fetches
+	AllowRebalance()
+	Close()
+}
+
 type ConsumerGroup struct {
 	consumers map[TopicPartition]*PartitionConsumer
-	client    *kgo.Client
+	client    pollClient
 	newBatch  func([]*kgo.Record) RecordBatch
 	logger    *slog.Logger
 }
@@ -359,8 +368,15 @@ func (cg *ConsumerGroup) pollRecords(ctx context.Context) bool {
 			return
 		}
 
+		// Fetch errors are transient: franz-go's group management already
+		// retries them with backoff (a broker restart or a DNS blip surfaces
+		// here, then the client rejoins on its own). Panicking here crashed
+		// the process without closing the client, so no LeaveGroup was sent
+		// and a restarted member stalled on the dead member's session
+		// timeout (#911). Report the error and keep polling instead; the
+		// next poll fetches the partition again.
 		cg.logger.Error("Fetch error", slog.String("error", err.Error()))
-		panic(err)
+		utils.CaptureError(err)
 	})
 
 	if hasContextError || ctx.Err() != nil {

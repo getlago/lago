@@ -267,3 +267,116 @@ func TestPartitionConsumer(t *testing.T) {
 		assert.True(t, env.client.isPaused())
 	})
 }
+
+// fakePollClient returns the same fetches on every poll, so a test can inject
+// the transient fetch errors a live broker only produces on a network blip.
+type fakePollClient struct {
+	mu         sync.Mutex
+	fetches    kgo.Fetches
+	polls      int
+	rebalances int
+	closed     bool
+}
+
+func (c *fakePollClient) PollRecords(_ context.Context, _ int) kgo.Fetches {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.polls++
+	return c.fetches
+}
+
+func (c *fakePollClient) AllowRebalance() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.rebalances++
+}
+
+func (c *fakePollClient) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.closed = true
+}
+
+func (c *fakePollClient) pollCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.polls
+}
+
+// The issue's error: a transient fetch error while franz-go's own group
+// management is already retrying.
+var transientFetchError = errors.New(
+	"unable to join group session: unable to dial: dial tcp: lookup redpanda: no such host",
+)
+
+func fetchesWithError(err error, records ...*kgo.Record) kgo.Fetches {
+	return kgo.Fetches{
+		{Topics: []kgo.FetchTopic{
+			{
+				Topic: "events_raw",
+				Partitions: []kgo.FetchPartition{
+					{Partition: 0, Err: err},
+					{Partition: 1, Records: records},
+				},
+			},
+		}},
+	}
+}
+
+func setupConsumerGroup(client pollClient) *ConsumerGroup {
+	return &ConsumerGroup{
+		consumers: map[TopicPartition]*PartitionConsumer{},
+		client:    client,
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		newBatch: func(records []*kgo.Record) RecordBatch {
+			return &fakeBatch{records: records}
+		},
+	}
+}
+
+// pollRecords used to panic on any non-context fetch error, crashing the
+// process without closing the client: no LeaveGroup was sent, and a restarted
+// member stalled on the dead member's session timeout (#911).
+func TestConsumerGroupPollRecords(t *testing.T) {
+	t.Run("does not panic on a transient fetch error", func(t *testing.T) {
+		client := &fakePollClient{fetches: fetchesWithError(transientFetchError, records(1, 2, 3)...)}
+		cg := setupConsumerGroup(client)
+
+		require.NotPanics(t, func() {
+			assert.True(t, cg.pollRecords(context.Background()))
+		})
+	})
+
+	t.Run("keeps polling after a transient fetch error", func(t *testing.T) {
+		client := &fakePollClient{fetches: fetchesWithError(transientFetchError)}
+		cg := setupConsumerGroup(client)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			for {
+				if client.pollCount() >= 3 {
+					cancel()
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+
+		require.NotPanics(t, func() { cg.poll(ctx) })
+		assert.GreaterOrEqual(t, client.pollCount(), 3)
+	})
+
+	t.Run("stops on a context error without panicking", func(t *testing.T) {
+		client := &fakePollClient{fetches: fetchesWithError(context.Canceled)}
+		cg := setupConsumerGroup(client)
+
+		require.NotPanics(t, func() {
+			assert.False(t, cg.pollRecords(context.Background()))
+		})
+	})
+}
