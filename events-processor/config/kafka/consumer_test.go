@@ -268,43 +268,27 @@ func TestPartitionConsumer(t *testing.T) {
 	})
 }
 
-// fakePollClient returns the same fetches on every poll, so a test can inject
-// the transient fetch errors a live broker only produces on a network blip.
-type fakePollClient struct {
-	mu         sync.Mutex
-	fetches    kgo.Fetches
+// scriptedPollClient returns each batch once and stops if the script is exhausted.
+type scriptedPollClient struct {
+	fetches    []kgo.Fetches
 	polls      int
 	rebalances int
-	closed     bool
 }
 
-func (c *fakePollClient) PollRecords(_ context.Context, _ int) kgo.Fetches {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
+func (c *scriptedPollClient) PollRecords(_ context.Context, _ int) kgo.Fetches {
+	i := c.polls
 	c.polls++
-	return c.fetches
+	if i >= len(c.fetches) {
+		return clientClosedFetches()
+	}
+	return c.fetches[i]
 }
 
-func (c *fakePollClient) AllowRebalance() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (c *scriptedPollClient) AllowRebalance() { c.rebalances++ }
+func (*scriptedPollClient) Close()            {}
 
-	c.rebalances++
-}
-
-func (c *fakePollClient) Close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	c.closed = true
-}
-
-func (c *fakePollClient) pollCount() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	return c.polls
+func clientClosedFetches() kgo.Fetches {
+	return kgo.Fetches{{Topics: []kgo.FetchTopic{{Partitions: []kgo.FetchPartition{{Err: kgo.ErrClientClosed}}}}}}
 }
 
 // The issue's error: a transient fetch error while franz-go's own group
@@ -338,45 +322,56 @@ func setupConsumerGroup(client pollClient) *ConsumerGroup {
 	}
 }
 
-// pollRecords used to panic on any non-context fetch error, crashing the
-// process without closing the client: no LeaveGroup was sent, and a restarted
-// member stalled on the dead member's session timeout (#911).
 func TestConsumerGroupPollRecords(t *testing.T) {
-	t.Run("does not panic on a transient fetch error", func(t *testing.T) {
-		client := &fakePollClient{fetches: fetchesWithError(transientFetchError, records(1, 2, 3)...)}
+	t.Run("dispatches records from a healthy partition despite another partition's fetch error", func(t *testing.T) {
+		want := &kgo.Record{Topic: "events_raw", Partition: 1, Offset: 42}
+		client := &scriptedPollClient{fetches: []kgo.Fetches{fetchesWithError(transientFetchError, want)}}
 		cg := setupConsumerGroup(client)
+		pc := newPartitionConsumer(&fakeClient{}, cg.logger, want.Topic, want.Partition, cg.newBatch)
+		cg.consumers[TopicPartition{topic: want.Topic, partition: want.Partition}] = pc
 
-		require.NotPanics(t, func() {
-			assert.True(t, cg.pollRecords(context.Background()))
-		})
+		require.True(t, cg.pollRecords(t.Context()))
+		assert.Equal(t, [][]*kgo.Record{{want}}, pc.queue)
+		assert.Equal(t, 1, client.rebalances)
 	})
 
-	t.Run("keeps polling after a transient fetch error", func(t *testing.T) {
-		client := &fakePollClient{fetches: fetchesWithError(transientFetchError)}
+	t.Run("keeps polling after a transient fetch error until a context error", func(t *testing.T) {
+		client := &scriptedPollClient{fetches: []kgo.Fetches{
+			fetchesWithError(transientFetchError),
+			fetchesWithError(transientFetchError),
+			fetchesWithError(context.Canceled),
+		}}
 		cg := setupConsumerGroup(client)
-
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		go func() {
-			for {
-				if client.pollCount() >= 3 {
-					cancel()
-					return
-				}
-				time.Sleep(time.Millisecond)
-			}
-		}()
 
-		require.NotPanics(t, func() { cg.poll(ctx) })
-		assert.GreaterOrEqual(t, client.pollCount(), 3)
+		cg.poll(ctx)
+		assert.Equal(t, 3, client.polls)
+		assert.Equal(t, 2, client.rebalances)
+		assert.NoError(t, ctx.Err(), "the poll loop should stop on the scripted fetch, not on the test timeout")
 	})
 
-	t.Run("stops on a context error without panicking", func(t *testing.T) {
-		client := &fakePollClient{fetches: fetchesWithError(context.Canceled)}
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run("stops without dispatching on "+err.Error(), func(t *testing.T) {
+			want := &kgo.Record{Topic: "events_raw", Partition: 1, Offset: 42}
+			client := &scriptedPollClient{fetches: []kgo.Fetches{fetchesWithError(err, want)}}
+			cg := setupConsumerGroup(client)
+			pc := newPartitionConsumer(&fakeClient{}, cg.logger, want.Topic, want.Partition, cg.newBatch)
+			cg.consumers[TopicPartition{topic: want.Topic, partition: want.Partition}] = pc
+
+			assert.False(t, cg.pollRecords(t.Context()))
+			assert.Empty(t, pc.queue)
+			assert.Zero(t, client.rebalances)
+		})
+	}
+
+	t.Run("stops when the client is closed", func(t *testing.T) {
+		fetches := clientClosedFetches()
+		require.True(t, fetches.IsClientClosed())
+		client := &scriptedPollClient{fetches: []kgo.Fetches{fetches}}
 		cg := setupConsumerGroup(client)
 
-		require.NotPanics(t, func() {
-			assert.False(t, cg.pollRecords(context.Background()))
-		})
+		assert.False(t, cg.pollRecords(t.Context()))
+		assert.Zero(t, client.rebalances)
 	})
 }

@@ -368,13 +368,10 @@ func (cg *ConsumerGroup) pollRecords(ctx context.Context) bool {
 			return
 		}
 
-		// Fetch errors are transient: franz-go's group management already
-		// retries them with backoff (a broker restart or a DNS blip surfaces
-		// here, then the client rejoins on its own). Panicking here crashed
-		// the process without closing the client, so no LeaveGroup was sent
-		// and a restarted member stalled on the dead member's session
-		// timeout (#911). Report the error and keep polling instead; the
-		// next poll fetches the partition again.
+		// A broker outage can surface here while the client is still retrying
+		// the group session. Report the error without taking down the process
+		// or dropping records from other partitions in this poll. Keeping the
+		// poll loop alive does not make permanent errors recoverable.
 		cg.logger.Error("Fetch error", slog.String("error", err.Error()))
 		utils.CaptureError(err)
 	})
