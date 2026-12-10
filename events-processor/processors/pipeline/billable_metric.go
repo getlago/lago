@@ -6,7 +6,6 @@ import (
 
 	"github.com/getlago/lago-expression/expression-go"
 
-	"github.com/getlago/lago/events-processor/cache"
 	"github.com/getlago/lago/events-processor/models"
 	"github.com/getlago/lago/events-processor/utils"
 )
@@ -15,11 +14,10 @@ import (
 // the billable metric of its code.
 type BillableMetricEnricher struct {
 	apiStore *models.ApiStore
-	memCache *cache.Cache
 }
 
-func NewBillableMetricEnricher(apiStore *models.ApiStore, memCache *cache.Cache) BillableMetricEnricher {
-	return BillableMetricEnricher{apiStore: apiStore, memCache: memCache}
+func NewBillableMetricEnricher(apiStore *models.ApiStore) BillableMetricEnricher {
+	return BillableMetricEnricher{apiStore: apiStore}
 }
 
 // MeteredEvent is an enriched event of either pipeline, as billable metric
@@ -50,13 +48,7 @@ func (e BillableMetricEnricher) EnrichProductEvent(event *models.ProductEvent) u
 }
 
 func enrich[T MeteredEvent](e BillableMetricEnricher, enrichedEvent T, organizationID string, code string) utils.Result[T] {
-	var bmResult utils.Result[*models.BillableMetric]
-
-	if e.memCache != nil {
-		bmResult = e.memCache.GetBillableMetric(organizationID, code)
-	} else {
-		bmResult = e.apiStore.FetchBillableMetric(organizationID, code)
-	}
+	bmResult := e.apiStore.FetchBillableMetric(organizationID, code)
 	if bmResult.Failure() {
 		return FailedResult[T](bmResult, "fetch_billable_metric", "Error fetching billable metric")
 	}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
-	"github.com/getlago/lago/events-processor/cache"
 	"github.com/getlago/lago/events-processor/config/database"
 	"github.com/getlago/lago/events-processor/config/kafka"
 	"github.com/getlago/lago/events-processor/config/redis"
@@ -60,7 +59,6 @@ const defaultRetryMaxAge = 12 * time.Hour
 
 type Config struct {
 	TracerProvider tracing.TracerProvider
-	Cache          *cache.Cache
 }
 
 // retryMaxAge reads LAGO_EVENTS_PROCESSOR_RETRY_MAX_AGE, a Go duration such as "12h". "0" sends
@@ -164,8 +162,7 @@ func initKafkaConfig(tracerProvider tracing.TracerProvider) {
 	}
 }
 
-// initApiStore connects to the database when the processor reads from it
-// instead of the in-memory cache.
+// initApiStore connects to the database the processor enriches events from.
 func initApiStore() (*models.ApiStore, func()) {
 	maxConns, err := utils.GetEnvAsInt(envLagoEventsProcessorDatabaseMaxConnections, 200)
 	if err != nil {
@@ -212,11 +209,9 @@ func StartProcessingEvents(ctx context.Context, config *Config) {
 		}
 	}
 
-	if config.Cache == nil {
-		var closeDB func()
-		apiStore, closeDB = initApiStore()
-		defer closeDB()
-	}
+	var closeDB func()
+	apiStore, closeDB = initApiStore()
+	defer closeDB()
 
 	flagger, err := initFlagStore(ctx, "subscription_refreshed_v2")
 	if err != nil {
@@ -225,7 +220,7 @@ func StartProcessingEvents(ctx context.Context, config *Config) {
 	defer flagger.Close()
 
 	processor = events_processor.NewEventProcessor(
-		events_processor.NewEventEnrichmentService(apiStore, config.Cache),
+		events_processor.NewEventEnrichmentService(apiStore),
 		events_processor.NewEventProducerService(
 			eventsEnrichedProducer,
 			eventsInAdvanceProducer,

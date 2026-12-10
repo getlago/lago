@@ -46,20 +46,14 @@ func StartProcessingProductEvents(ctx context.Context, config *Config) {
 		}
 	}
 
-	// The memory cache holds no contract nor rate card: charging in advance reads
-	// PostgreSQL even with the cache.
-	var productApiStore *models.ApiStore
-	if config.Cache == nil || inAdvanceProducer != nil {
-		var closeDB func()
-		productApiStore, closeDB = initApiStore()
-		defer closeDB()
-	}
+	productApiStore, closeDB := initApiStore()
+	defer closeDB()
 
 	contractFlagStore, closeFlagStore := initContractFlagStore(ctx)
 	defer closeFlagStore()
 
 	productProcessor := product_processor.NewProductProcessor(
-		product_processor.NewEnrichmentService(productApiStore, config.Cache),
+		product_processor.NewEnrichmentService(productApiStore),
 		product_processor.NewProducerService(enrichedProducer, inAdvanceProducer, deadLetterQueue),
 		product_processor.NewContractRefreshService(contractFlagStore),
 	)
