@@ -15,15 +15,26 @@ import (
 )
 
 type fakeClient struct {
-	mu        sync.Mutex
-	committed []int64
-	paused    bool
-	pauses    int
+	mu          sync.Mutex
+	committed   []int64
+	commitErrs  []error
+	commitCalls int
+	paused      bool
+	pauses      int
 }
 
 func (c *fakeClient) CommitRecords(_ context.Context, rs ...*kgo.Record) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	c.commitCalls++
+	if len(c.commitErrs) > 0 {
+		err := c.commitErrs[0]
+		c.commitErrs = c.commitErrs[1:]
+		if err != nil {
+			return err
+		}
+	}
 
 	for _, r := range rs {
 		c.committed = append(c.committed, r.Offset)
@@ -52,6 +63,13 @@ func (c *fakeClient) commits() []int64 {
 	defer c.mu.Unlock()
 
 	return append([]int64(nil), c.committed...)
+}
+
+func (c *fakeClient) commitAttempts() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.commitCalls
 }
 
 func (c *fakeClient) isPaused() bool {
@@ -177,6 +195,38 @@ func TestPartitionConsumer(t *testing.T) {
 		assert.Equal(t, []int64{1, 2, 3}, env.client.commits())
 		assert.Equal(t, 3, env.batch(1).processed())
 		assert.Eventually(t, func() bool { return !env.client.isPaused() }, time.Second, time.Millisecond)
+	})
+
+	t.Run("retries committing the prefix when CommitRecords fails", func(t *testing.T) {
+		release := make(chan struct{})
+		env := setupBlockingConsumer(t, map[int64][]int{1: {1, 1, 1}}, time.Millisecond, release)
+		t.Cleanup(func() { close(release) })
+
+		env.client.mu.Lock()
+		env.client.commitErrs = []error{errors.New("temporary coordinator error")}
+		env.client.mu.Unlock()
+
+		env.consumer.enqueue(records(1, 2))
+
+		// Round 1 fails to commit the completed prefix (offset 1).
+		release <- struct{}{}
+		require.Eventually(t, func() bool { return env.client.commitAttempts() == 1 }, time.Second, time.Millisecond)
+		assert.Empty(t, env.client.commits())
+
+		// Round 2 retries committing offset 1 and succeeds.
+		release <- struct{}{}
+		require.Eventually(t, func() bool { return env.client.commitAttempts() == 2 }, time.Second, time.Millisecond)
+		assert.Equal(t, []int64{1}, env.client.commits())
+
+		// Round 3 does not commit offset 1 again once it has succeeded.
+		release <- struct{}{}
+		require.Eventually(t, func() bool { return env.batch(1).processed() == 3 }, time.Second, time.Millisecond)
+
+		// Round 4 completes the batch and commits the tail record (offset 2).
+		release <- struct{}{}
+		require.Eventually(t, func() bool { return len(env.client.commits()) == 2 }, time.Second, time.Millisecond)
+		assert.Equal(t, []int64{1, 2}, env.client.commits())
+		assert.Equal(t, 3, env.client.commitAttempts())
 	})
 
 	t.Run("does not commit a later batch before the retried one is processed", func(t *testing.T) {

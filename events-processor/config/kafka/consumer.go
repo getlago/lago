@@ -234,8 +234,9 @@ func (pc *PartitionConsumer) processRecordsAndCommit(ctx context.Context, record
 		// The records before the first pending one are done: committing them keeps them from
 		// being processed again if the partition moves to another consumer during the retry.
 		if prefix := lastRecordBefore(records, pending.FirstOffset); prefix != nil && prefix != committed {
-			pc.commit(prefix)
-			committed = prefix
+			if pc.commit(prefix) {
+				committed = prefix
+			}
 		}
 
 		select {
@@ -265,12 +266,15 @@ func (pc *PartitionConsumer) processRound(batch RecordBatch, length int, round i
 	return batch.Process(span.GetContext())
 }
 
-func (pc *PartitionConsumer) commit(record *kgo.Record) {
+func (pc *PartitionConsumer) commit(record *kgo.Record) bool {
 	err := pc.client.CommitRecords(context.Background(), record)
 	if err != nil {
 		pc.logger.Error(fmt.Sprintf("Error when committing offets to kafka. Error: %v topic: %s partition: %d offset: %d\n", err, pc.topic, pc.partition, record.Offset+1))
 		utils.CaptureError(err)
+		return false
 	}
+
+	return true
 }
 
 // lastRecordBefore returns the record of the batch just before offset, or nil.
