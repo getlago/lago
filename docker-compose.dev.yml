@@ -466,11 +466,6 @@ services:
       CONSOLE_CONFIG_FILE: |
         kafka:
           brokers: ["redpanda:9092"]
-        kafkaConnect:
-          enabled: true
-          clusters:
-            - name: lago-kafka-connect
-              url: http://redpanda-kafka-connect:8083
     depends_on:
       - redpanda
     labels:
@@ -479,30 +474,6 @@ services:
       - "traefik.http.routers.console.entrypoints=websecure"
       - "traefik.http.routers.console.tls=true"
       - "traefik.http.services.console.loadbalancer.server.port=8080"
-
-  redpanda-kafka-connect:
-    image: docker.redpanda.com/redpandadata/connectors:latest
-    hostname: redpanda-kafka-connect
-    volumes:
-      - ./extra/kafka-connect:/opt/kafka/connect-plugins
-    ports:
-      - 127.0.0.1:8083:8083
-    environment:
-      CONNECT_CONFIGURATION: |
-        key.converter=org.apache.kafka.connect.converters.ByteArrayConverter
-        value.converter=org.apache.kafka.connect.converters.ByteArrayConverter
-        group.id=redpanda-kafka-connect-group
-        offset.storage.topic=_connectors_offsets
-        config.storage.topic=_connectors_configs
-        status.storage.topic=_connectors_status
-        config.storage.replication.factor=-1
-        offset.storage.replication.factor=-1
-        status.storage.replication.factor=-1
-      CONNECT_BOOTSTRAP_SERVERS: redpanda:9092
-      CONNECT_GC_LOG_ENABLED: "true"
-      CONNECT_HEAP_OPTS: -Xms1G -Xmx1G
-      CONNECT_METRICS_ENABLEd: "false"
-      CONNECT_PLUGIN_PATH: "/opt/kafka/connect-plugins"
 
   clickhouse:
     image: clickhouse/clickhouse-server:26.2-alpine
