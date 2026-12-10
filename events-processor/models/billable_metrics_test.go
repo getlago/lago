@@ -17,7 +17,7 @@ var fetchBillableMetricQuery = regexp.QuoteMeta(`
 		WHERE usage_attribution_types.organization_id = billable_metrics.organization_id
 		AND usage_attribution_types.deleted_at IS NULL
 	) AS has_usage_attribution_types,
-	(SELECT 'top_prio_wallet_stamping' = ANY(organizations.feature_flags) FROM organizations WHERE organizations.id = billable_metrics.organization_id) AS has_top_prio_wallet_stamping
+	EXISTS (SELECT 1 FROM wallet_stamps WHERE wallet_stamps.organization_id = billable_metrics.organization_id) AS has_wallet_stamps
 	FROM "billable_metrics"
 	WHERE organization_id = $1 AND code = $2
 	AND deleted_at IS NULL
@@ -61,17 +61,17 @@ func TestFetchBillableMetric(t *testing.T) {
 		assert.Equal(t, "count", metric.Expression)
 		assert.False(t, metric.Recurring)
 		assert.False(t, metric.HasUsageAttributionTypes)
-		assert.False(t, metric.HasTopPrioWalletStamping)
+		assert.False(t, metric.HasWalletStamps)
 	})
 
-	t.Run("should tell whether the organization has the wallet stamping feature flag", func(t *testing.T) {
+	t.Run("should tell whether the organization has wallet stamp rows", func(t *testing.T) {
 		store, mock, cleanup := setupApiStore(t)
 		defer cleanup()
 
 		orgID := "1a901a90-1a90-1a90-1a90-1a901a901a90"
 		code := "api_calls"
 
-		rows := sqlmock.NewRows([]string{"id", "organization_id", "code", "has_top_prio_wallet_stamping"}).
+		rows := sqlmock.NewRows([]string{"id", "organization_id", "code", "has_wallet_stamps"}).
 			AddRow("bm123", orgID, code, true)
 
 		mock.ExpectQuery(fetchBillableMetricQuery).
@@ -81,7 +81,7 @@ func TestFetchBillableMetric(t *testing.T) {
 		result := store.FetchBillableMetric(orgID, code)
 
 		assert.True(t, result.Success())
-		assert.True(t, result.Value().HasTopPrioWalletStamping)
+		assert.True(t, result.Value().HasWalletStamps)
 	})
 
 	t.Run("should tell whether the organization has usage attribution types", func(t *testing.T) {

@@ -106,9 +106,9 @@ type MockDataStore struct {
 }
 
 func (s *MockDataStore) SetBillableMetric(bm *models.BillableMetric) {
-	columns := []string{"id", "organization_id", "code", "aggregation_type", "recurring", "field_name", "expression", "created_at", "updated_at", "deleted_at", "has_usage_attribution_types", "has_top_prio_wallet_stamping"}
+	columns := []string{"id", "organization_id", "code", "aggregation_type", "recurring", "field_name", "expression", "created_at", "updated_at", "deleted_at", "has_usage_attribution_types", "has_wallet_stamps"}
 	rows := sqlmock.NewRows(columns).
-		AddRow(bm.ID, bm.OrganizationID, bm.Code, bm.AggregationType, bm.Recurring, bm.FieldName, bm.Expression, bm.CreatedAt, bm.UpdatedAt, bm.DeletedAt, bm.HasUsageAttributionTypes, bm.HasTopPrioWalletStamping)
+		AddRow(bm.ID, bm.OrganizationID, bm.Code, bm.AggregationType, bm.Recurring, bm.FieldName, bm.Expression, bm.CreatedAt, bm.UpdatedAt, bm.DeletedAt, bm.HasUsageAttributionTypes, bm.HasWalletStamps)
 	s.mock.SQLMock.ExpectQuery(".* FROM \"billable_metrics\".*").WillReturnRows(rows)
 }
 
@@ -785,14 +785,14 @@ func TestProcessEventStampsBothProducedPayloads(t *testing.T) {
 	walletCode := "wallet_a"
 
 	store.SetBillableMetric(&models.BillableMetric{
-		ID:                       "bm123",
-		OrganizationID:           event.OrganizationID,
-		Code:                     event.Code,
-		AggregationType:          models.AggregationTypeSum,
-		FieldName:                "api_requests",
-		HasTopPrioWalletStamping: true,
-		CreatedAt:                utils.NowNullTime(),
-		UpdatedAt:                utils.NowNullTime(),
+		ID:              "bm123",
+		OrganizationID:  event.OrganizationID,
+		Code:            event.Code,
+		AggregationType: models.AggregationTypeSum,
+		FieldName:       "api_requests",
+		HasWalletStamps: true,
+		CreatedAt:       utils.NowNullTime(),
+		UpdatedAt:       utils.NowNullTime(),
 	})
 	store.SetSubscription(&models.Subscription{
 		ID:             "sub123",

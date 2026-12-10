@@ -545,15 +545,15 @@ func TestEnrichEventWalletStamp(t *testing.T) {
 		}
 	}
 
-	newMetric := func(flagged bool) *models.BillableMetric {
+	newMetric := func(hasStamps bool) *models.BillableMetric {
 		return &models.BillableMetric{
-			ID:                       "bm123",
-			OrganizationID:           orgID,
-			Code:                     "api_calls",
-			AggregationType:          models.AggregationTypeCount,
-			HasTopPrioWalletStamping: flagged,
-			CreatedAt:                utils.NowNullTime(),
-			UpdatedAt:                utils.NowNullTime(),
+			ID:              "bm123",
+			OrganizationID:  orgID,
+			Code:            "api_calls",
+			AggregationType: models.AggregationTypeCount,
+			HasWalletStamps: hasStamps,
+			CreatedAt:       utils.NowNullTime(),
+			UpdatedAt:       utils.NowNullTime(),
 		}
 	}
 
@@ -633,7 +633,7 @@ func TestEnrichEventWalletStamp(t *testing.T) {
 		}
 	})
 
-	t.Run("runs no stamp query for an unflagged organization", func(t *testing.T) {
+	t.Run("runs no stamp query for an organization with no wallet stamp row", func(t *testing.T) {
 		testEnv := setupEnrichmentTestEnv(t, false)
 		defer testEnv.Cleanup()
 

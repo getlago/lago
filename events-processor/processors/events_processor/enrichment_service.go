@@ -110,10 +110,10 @@ func (s *EventEnrichmentService) enrichWithAttributionLabels(enrichedEvent *mode
 }
 
 // enrichWithWalletStamp sets the target wallet code of an event sent without one, from the customer's
-// stamp history at the event timestamp. It runs only for organizations behind the feature flag, and
-// not with the deprecated in memory cache, which runs without the database.
+// stamp history at the event timestamp. It runs only for organizations that have wallet stamp rows (the
+// feature flag is not read, so a flag turned off keeps the history's codes), and not with the deprecated in memory cache, which runs without the database.
 func (s *EventEnrichmentService) enrichWithWalletStamp(enrichedEvent *models.EnrichedEvent, sub *models.Subscription) utils.Result[bool] {
-	if s.apiStore == nil || enrichedEvent.BillableMetric == nil || !enrichedEvent.BillableMetric.HasTopPrioWalletStamping {
+	if s.apiStore == nil || enrichedEvent.BillableMetric == nil || !enrichedEvent.BillableMetric.HasWalletStamps {
 		return utils.SuccessResult(false)
 	}
 
