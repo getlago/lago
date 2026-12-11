@@ -48,6 +48,8 @@ github.com/Azure/go-ansiterm v0.0.0-20261006220739-8c912ac31dd4/go.mod h1:MTUE7Z
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
+github.com/DATA-DOG/go-sqlmock v1.5.2 h1:OcvFkGmslmlZibjAjaHm3L//6LiuBgolP7OputlJIzU=
+github.com/DATA-DOG/go-sqlmock v1.5.2/go.mod h1:88MAG/4G7SMwSE3CeA0ZKzrT5CiOU3OJ+JlNzwDqpNU=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.35.0 h1:bN1gA3of5bXtbnLsRPrwfmbbe7A5UWFlcTHseujLnpc=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.35.0/go.mod h1:Yj5vHEz/aAepZGliRJsA6uvHAVAQyEwajq9ORCHPxzM=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.57.0 h1:jLdiS1vO+XJFyDSWRHBx56r4s/NNtcl5J6KyCcWUX/w=
@@ -421,12 +423,12 @@ github.com/quipo/dependencysolver v0.0.0-20170801134659-2b009cb4ddcc h1:hK577yxE
 github.com/quipo/dependencysolver v0.0.0-20170801134659-2b009cb4ddcc/go.mod h1:OQt6Zo5B3Zs+C49xul8kcHo+fZ1mCLPvd0LFxiZ2DHc=
 github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9 h1:bsUq1dX0N8AOIL7EB/X911+m4EHsnWEHeJ0c+3TTBrg=
 github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9/go.mod h1:bCqnVzQkZxMG4s8nGwiZ5l3QUCyqpo9Y+/ZMZ9VjZe4=
-github.com/redpanda-data/benthos/v4 v4.85.0 h1:M5Vsy+rxxhtuO0aDMPz1Af+R5AHnZTojLOKoFhnW7I4=
-github.com/redpanda-data/benthos/v4 v4.85.0/go.mod h1:ugj+dKHulx2TPIaMbrk01ezjy2BIYAHTYFEVLL0n9Ds=
+github.com/redpanda-data/benthos/v4 v4.86.0 h1:D4vx98q9l6M483m4UjQ0VXaJPqaMxBwA54BQaK5A874=
+github.com/redpanda-data/benthos/v4 v4.86.0/go.mod h1:ugj+dKHulx2TPIaMbrk01ezjy2BIYAHTYFEVLL0n9Ds=
 github.com/redpanda-data/common-go/license v0.0.0-20260318014216-2bbd72bde0a0 h1:xL2THs63tUTZmTiBfBm/mrjFMrwQaHKduvgQ6gIizXg=
 github.com/redpanda-data/common-go/license v0.0.0-20260318014216-2bbd72bde0a0/go.mod h1:PgMlxeDgK6kcKUaRh3x6OGluyFzmU3C2HLi6A5dyzy0=
-github.com/redpanda-data/connect/v4 v4.121.0 h1:gI/OjoL0x0MtkNnjv4neFwpTjXchiYHQvQERCwfUzzo=
-github.com/redpanda-data/connect/v4 v4.121.0/go.mod h1:6VArZg8qaKXXiHbcZcVXZXcph9X3kbMrMaETN9+b4Eg=
+github.com/redpanda-data/connect/v4 v4.123.0 h1:yIPHhHUPuECxMRVqWlRvrfeHJDq6++fSwpmf+BQE2Pg=
+github.com/redpanda-data/connect/v4 v4.123.0/go.mod h1:1/biezAwKLU8N98uktMYnHKybqssLLIb0nVudXJH8nw=
 github.com/rickb777/expect v1.3.4 h1:b51hSqdTDdH8xY2y6DgHRNkxKtsAAKIQFNZ7Lf0PbOA=
 github.com/rickb777/expect v1.3.4/go.mod h1:YQhUXHEeFrxMrH/NNwISBCgt+A82EC4Xvx3E5/2q+DE=
 github.com/rickb777/period v1.3.0 h1:96E7t/ByuBE6XweUM5tVn+Yi7q3zFmoxiGBd5/9bT4Y=
