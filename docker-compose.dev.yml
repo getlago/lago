@@ -37,7 +37,7 @@ services:
       - "traefik.http.services.traefik.loadbalancer.server.port=8080"
 
   db:
-    image: "ghcr.io/getlago/postgres-partman:20261208-r3263"
+    image: "ghcr.io/getlago/postgres-partman:20261212-r3482@sha256:501a85ba56b21cdc60296970708721eb0964475bdb9a391d752ed1ff1de91710"
     container_name: lago_db_dev
     restart: unless-stopped
     command: -c config_file=/etc/postgresql.conf
@@ -380,7 +380,7 @@ services:
       - ./events-processor:/app:cached
 
   pdf:
-    image: ghcr.io/getlago/lago-gotenberg:8.39
+    image: ghcr.io/getlago/lago-gotenberg:8.39@sha256:432876c02a429c035f39a756781abba0e8e5e3787367bff1e57b7a742fabe9fb
     container_name: lago_pdf_dev
     restart: unless-stopped
     command:
