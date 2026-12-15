@@ -616,15 +616,15 @@ func TestEnrichEventTopWallet(t *testing.T) {
 		assert.Equal(t, "fetch_top_wallet_code", result.ErrorCode())
 	})
 
-	t.Run("stamps when the subscription comes from the recurring fallback", func(t *testing.T) {
+	t.Run("stamps an event of a sum metric", func(t *testing.T) {
 		testEnv := setupEnrichmentTestEnv(t)
 		defer testEnv.Cleanup()
 
 		metric := newMetric(true)
-		metric.Recurring = true
-		event := newEvent(map[string]any{})
+		metric.AggregationType = models.AggregationTypeSum
+		metric.FieldName = "tokens"
+		event := newEvent(map[string]any{"tokens": "5"})
 		testEnv.DataStore.SetBillableMetric(metric)
-		testEnv.DataStore.ExpectSubscriptionNotFound()
 		testEnv.DataStore.SetSubscription(newSub())
 		testEnv.DataStore.SetTopWalletCode(customerID, &walletCode)
 
@@ -632,6 +632,42 @@ func TestEnrichEventTopWallet(t *testing.T) {
 
 		require.True(t, result.Success())
 		assert.Equal(t, "wallet_a", result.Value().Properties["target_wallet_code"])
+	})
+
+	t.Run("does not query the top wallet for a metric that does not add up across wallets", func(t *testing.T) {
+		cases := []struct {
+			name            string
+			aggregationType models.AggregationType
+			recurring       bool
+		}{
+			{"recurring sum", models.AggregationTypeSum, true},
+			{"recurring unique count", models.AggregationTypeUniqueCount, true},
+			{"max", models.AggregationTypeMax, false},
+			{"unique count", models.AggregationTypeUniqueCount, false},
+			{"weighted sum", models.AggregationTypeWeightedSum, false},
+			{"latest", models.AggregationTypeLatest, false},
+			{"custom", models.AggregationTypeCustom, false},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				testEnv := setupEnrichmentTestEnv(t)
+				defer testEnv.Cleanup()
+
+				metric := newMetric(true)
+				metric.AggregationType = tc.aggregationType
+				metric.Recurring = tc.recurring
+				metric.FieldName = "tokens"
+				event := newEvent(map[string]any{"tokens": "5"})
+				testEnv.DataStore.SetBillableMetric(metric)
+				testEnv.DataStore.SetSubscription(newSub())
+
+				result := testEnv.EventProcessor.EnrichEvent(event)
+
+				require.True(t, result.Success())
+				assert.Equal(t, map[string]any{"tokens": "5"}, result.Value().Properties)
+			})
+		}
 	})
 
 	t.Run("gives an event processed again the wallet on top at that time", func(t *testing.T) {

@@ -105,7 +105,7 @@ func (s *EventEnrichmentService) enrichWithTopWallet(enrichedEvent *models.Enric
 		return utils.SuccessResult(false)
 	}
 
-	if hasTargetWalletCode(enrichedEvent.Properties) {
+	if !addsUpAcrossWallets(enrichedEvent.BillableMetric) || hasTargetWalletCode(enrichedEvent.Properties) {
 		return utils.SuccessResult(false)
 	}
 
@@ -127,6 +127,12 @@ func (s *EventEnrichmentService) enrichWithTopWallet(enrichedEvent *models.Enric
 	enrichedEvent.Properties = properties
 
 	return utils.SuccessResult(true)
+}
+
+// Usage is aggregated per target wallet, then added up. A maximum, a unique count or units carried over from
+// earlier periods would be billed wrong once the customer's top wallet changes.
+func addsUpAcrossWallets(bm *models.BillableMetric) bool {
+	return !bm.Recurring && (bm.AggregationType == models.AggregationTypeCount || bm.AggregationType == models.AggregationTypeSum)
 }
 
 func hasTargetWalletCode(properties map[string]any) bool {
