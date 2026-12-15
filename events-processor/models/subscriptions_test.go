@@ -12,7 +12,7 @@ import (
 )
 
 var fetchSubscriptionQuery = regexp.QuoteMeta(`
-	SELECT "id","organization_id","external_id","plan_id","created_at","updated_at","started_at","terminated_at"
+	SELECT "id","organization_id","customer_id","external_id","plan_id","created_at","updated_at","started_at","terminated_at"
 	FROM "subscriptions"
 	WHERE subscriptions.organization_id = $1
 		AND subscriptions.external_id = $2
@@ -32,9 +32,9 @@ func TestFetchSubscription(t *testing.T) {
 		timestamp := time.Now()
 
 		// Define expected rows and columns
-		columns := []string{"id", "organization_id", "external_id", "plan_id", "created_at", "updated_at", "started_at", "terminated_at"}
+		columns := []string{"id", "organization_id", "customer_id", "external_id", "plan_id", "created_at", "updated_at", "started_at", "terminated_at"}
 		rows := sqlmock.NewRows(columns).
-			AddRow("sub123", orgID, externalID, "plan123", timestamp, timestamp, timestamp, timestamp)
+			AddRow("sub123", orgID, "cus123", externalID, "plan123", timestamp, timestamp, timestamp, timestamp)
 
 		// Expect the query
 		mock.ExpectQuery(fetchSubscriptionQuery).
@@ -50,6 +50,7 @@ func TestFetchSubscription(t *testing.T) {
 		sub := result.Value()
 		assert.NotNil(t, sub)
 		assert.Equal(t, "sub123", sub.ID)
+		assert.Equal(t, "cus123", sub.CustomerID)
 		assert.Equal(t, externalID, sub.ExternalID)
 		assert.Equal(t, "plan123", sub.PlanID)
 	})

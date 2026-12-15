@@ -2,12 +2,15 @@ package events_processor
 
 import (
 	"maps"
+	"strings"
 	"time"
 
 	"github.com/getlago/lago/events-processor/models"
 	"github.com/getlago/lago/events-processor/processors/pipeline"
 	"github.com/getlago/lago/events-processor/utils"
 )
+
+const targetWalletCodeProperty = "target_wallet_code"
 
 type EventEnrichmentService struct {
 	apiStore *models.ApiStore
@@ -50,6 +53,11 @@ func (s *EventEnrichmentService) EnrichEvent(event *models.Event) utils.Result[*
 		if enrichSubResult.Failure() {
 			return enrichSubResult
 		}
+
+		walletResult := s.enrichWithTopWallet(enrichedEvent, sub)
+		if walletResult.Failure() {
+			return failedResult(walletResult, "fetch_top_wallet_code", "Error fetching top wallet code")
+		}
 	}
 
 	labelsResult := s.enrichWithAttributionLabels(enrichedEvent, attributionProperties)
@@ -88,6 +96,48 @@ func (s *EventEnrichmentService) enrichWithAttributionLabels(enrichedEvent *mode
 
 	enrichedEvent.AttributionLabels = models.BuildAttributionLabels(typesResult.Value(), properties)
 	return utils.SuccessResult(true)
+}
+
+// enrichWithTopWallet sets the target wallet code of an event sent without one to the customer's top wallet
+// when the event is processed, whatever its timestamp. It runs only for organizations behind the feature flag.
+func (s *EventEnrichmentService) enrichWithTopWallet(enrichedEvent *models.EnrichedEvent, sub *models.Subscription) utils.Result[bool] {
+	if enrichedEvent.BillableMetric == nil || !enrichedEvent.BillableMetric.HasTopPrioWalletStamping {
+		return utils.SuccessResult(false)
+	}
+
+	if hasTargetWalletCode(enrichedEvent.Properties) {
+		return utils.SuccessResult(false)
+	}
+
+	// A failed lookup is retried like the other enrichment lookups, so the event is not produced unstamped.
+	walletCodeResult := s.apiStore.FetchTopWalletCode(sub.CustomerID)
+	if walletCodeResult.Failure() {
+		return utils.FailedBoolResult(walletCodeResult.Error())
+	}
+
+	walletCode := walletCodeResult.Value()
+	if walletCode == nil {
+		return utils.SuccessResult(false)
+	}
+
+	// The properties map is the raw event's: copy it so the stamp does not reach the dead letter topic.
+	properties := make(map[string]any, len(enrichedEvent.Properties)+1)
+	maps.Copy(properties, enrichedEvent.Properties)
+	properties[targetWalletCodeProperty] = *walletCode
+	enrichedEvent.Properties = properties
+
+	return utils.SuccessResult(true)
+}
+
+func hasTargetWalletCode(properties map[string]any) bool {
+	switch code := properties[targetWalletCodeProperty].(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(code) != ""
+	default:
+		return true
+	}
 }
 
 func (s *EventEnrichmentService) enrichWithSubscription(enrichedEvent *models.EnrichedEvent, sub *models.Subscription) utils.Result[*models.EnrichedEvent] {
