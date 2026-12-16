@@ -13,6 +13,7 @@ import (
 type Subscription struct {
 	ID             string         `gorm:"primaryKey;->" json:"id"`
 	OrganizationID *string        `gorm:"->" json:"organization_id"`
+	CustomerID     string         `gorm:"->" json:"customer_id"`
 	ExternalID     string         `gorm:"->" json:"external_id"`
 	PlanID         string         `gorm:"->" json:"plan_id"`
 	CreatedAt      utils.NullTime `gorm:"->" json:"created_at"`
