@@ -91,16 +91,15 @@ func (s *MockDataStore) SetUsageAttributionTypes(types ...*models.UsageAttributi
 }
 
 func (s *MockDataStore) SetTopWalletCode(customerID string, walletCode *string) {
-	var value any
+	rows := sqlmock.NewRows([]string{"code"})
 	if walletCode != nil {
-		value = *walletCode
+		rows.AddRow(*walletCode)
 	}
-	rows := sqlmock.NewRows([]string{"top_wallet_code"}).AddRow(value)
-	s.mock.SQLMock.ExpectQuery(".* FROM \"customers\".*").WithArgs(customerID, 1).WillReturnRows(rows)
+	s.mock.SQLMock.ExpectQuery(".* FROM customers .*").WithArgs(customerID, sqlmock.AnyArg()).WillReturnRows(rows)
 }
 
 func (s *MockDataStore) ExpectTopWalletCodeError() {
-	s.mock.SQLMock.ExpectQuery(".* FROM \"customers\".*").WillReturnError(gorm.ErrInvalidDB)
+	s.mock.SQLMock.ExpectQuery(".* FROM customers .*").WillReturnError(gorm.ErrInvalidDB)
 }
 
 func (s *MockDataStore) ExpectUsageAttributionTypesError() {
