@@ -15,6 +15,7 @@ WHERE wallets.customer_id = ?
 	AND wallets.status = 0
 	AND wallets.code <> ''
 	AND (wallets.expiration_at IS NULL OR wallets.expiration_at > ?)
+	AND wallets.balance_cents > 0
 	AND wallets.ongoing_balance_cents > 0
 	AND (
 		'charge' = ANY(wallets.allowed_fee_types)

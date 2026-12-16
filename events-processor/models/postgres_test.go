@@ -36,7 +36,7 @@ func testUUID(i int) string {
 func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 	store, exec := setupPostgresStore(t,
 		`wallets (id uuid, customer_id uuid, code varchar, status integer, expiration_at timestamp, created_at timestamp,
-			priority integer, ongoing_balance_cents bigint, allowed_fee_types varchar[])`,
+			priority integer, balance_cents bigint, ongoing_balance_cents bigint, allowed_fee_types varchar[])`,
 		"wallet_targets (wallet_id uuid, billable_metric_id uuid)",
 	)
 
@@ -47,6 +47,7 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 		expires  time.Duration
 		created  time.Duration
 		empty    bool
+		spent    bool
 		feeTypes string
 		metrics  []string
 	}
@@ -65,6 +66,7 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 		{"same priority: the one that expires first", []wallet{{code: b, expires: 2 * time.Hour}, {code: a, expires: time.Hour}}, a},
 		{"same priority and expiration: the oldest", []wallet{{code: b, created: -time.Hour}, {code: a, created: -2 * time.Hour}}, a},
 		{"first one used up", []wallet{{code: a, priority: 10, empty: true}, {code: b, priority: 20}}, b},
+		{"first one spent but its ongoing balance not refreshed", []wallet{{code: a, priority: 10, spent: true}, {code: b, priority: 20}}, b},
 		{"first one expired but still active", []wallet{{code: a, priority: 10, expires: -time.Minute}, {code: b, priority: 20}}, b},
 		{"first one terminated", []wallet{{code: a, priority: 10, status: 1}, {code: b, priority: 20}}, b},
 		{"first one without a code", []wallet{{code: nil, priority: 10}, {code: "", priority: 11}, {code: b, priority: 20}}, b},
@@ -87,12 +89,15 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 			if w.expires != 0 {
 				expirationAt = now.Add(w.expires)
 			}
-			balance := 100
-			if w.empty {
+			balance, ongoingBalance := 100, 100
+			if w.spent {
 				balance = 0
 			}
-			exec("INSERT INTO wallets VALUES (?, ?, ?, ?, ?, ?, ?, ?, string_to_array(?, ',')::varchar[])",
-				testUUID(walletID), testUUID(i), w.code, w.status, expirationAt, now.Add(w.created), w.priority, balance, w.feeTypes)
+			if w.empty {
+				ongoingBalance = 0
+			}
+			exec("INSERT INTO wallets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, string_to_array(?, ',')::varchar[])",
+				testUUID(walletID), testUUID(i), w.code, w.status, expirationAt, now.Add(w.created), w.priority, balance, ongoingBalance, w.feeTypes)
 			for _, metricID := range w.metrics {
 				exec("INSERT INTO wallet_targets VALUES (?, ?)", testUUID(walletID), metricID)
 			}
