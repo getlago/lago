@@ -9,6 +9,7 @@ import (
 // topWalletCodeQuery repeats how the API picks the wallets that pay for a fee, in the order of
 // Wallet.in_application_order: a wallet without limits pays for everything, a limited one for its fee types and
 // its billable metrics. Status 0 is active. The API keeps an expired wallet active until it is invoiced.
+// A spec of lago-api runs a copy of this query (wallet_events_processor_query_spec.rb): change both together.
 const topWalletCodeQuery = `SELECT wallets.code
 FROM wallets
 WHERE wallets.customer_id = ?
