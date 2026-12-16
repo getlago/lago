@@ -2,6 +2,7 @@ package events_processor
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -90,12 +91,19 @@ func (s *MockDataStore) SetUsageAttributionTypes(types ...*models.UsageAttributi
 	s.mock.SQLMock.ExpectQuery(".* FROM \"usage_attribution_types\".*").WillReturnRows(rows)
 }
 
+type aboutNow struct{}
+
+func (aboutNow) Match(value driver.Value) bool {
+	at, ok := value.(time.Time)
+	return ok && time.Since(at).Abs() < time.Minute
+}
+
 func (s *MockDataStore) SetTopWalletCode(customerID string, walletCode *string) {
 	rows := sqlmock.NewRows([]string{"code"})
 	if walletCode != nil {
 		rows.AddRow(*walletCode)
 	}
-	s.mock.SQLMock.ExpectQuery(".* FROM customers .*").WithArgs(customerID, sqlmock.AnyArg()).WillReturnRows(rows)
+	s.mock.SQLMock.ExpectQuery(".* FROM customers .*").WithArgs(customerID, aboutNow{}).WillReturnRows(rows)
 }
 
 func (s *MockDataStore) ExpectTopWalletCodeError() {
