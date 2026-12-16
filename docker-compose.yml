@@ -4,7 +4,7 @@ volumes:
   lago_storage_data:
 
 x-postgres-image: &postgres-image
-  image: ghcr.io/getlago/postgres-partman:20261208-r3263
+  image: ghcr.io/getlago/postgres-partman:20261215-r3660@sha256:fff5006d763d2a2b36cf8187738a50e3644a607c005af860f8665fb31a740944
 x-redis-image: &redis-image
   image: redis:7-alpine
 x-backend-image: &backend-image
@@ -380,4 +380,4 @@ services:
       <<: [*backend-env, *lago-api-url]
 
   pdf:
-    image: ghcr.io/getlago/lago-gotenberg:8.39
+    image: ghcr.io/getlago/lago-gotenberg:8.39@sha256:432876c02a429c035f39a756781abba0e8e5e3787367bff1e57b7a742fabe9fb
