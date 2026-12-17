@@ -8,11 +8,13 @@ import (
 
 // topWalletCodeQuery repeats how the API picks the wallets that pay for a fee, in the order of
 // Wallet.in_application_order: a wallet without limits pays for everything, a limited one for its fee types and
-// its billable metrics. Status 0 is active. The API keeps an expired wallet active until it is invoiced.
-// A spec of lago-api runs a copy of this query (wallet_events_processor_query_spec.rb): change both together.
+// its billable metrics, and only in the currency of the plan. Status 0 is active. The API keeps an expired wallet
+// active until it is invoiced.
+// A spec of lago-api runs a copy of this query (spec/models/wallet_spec.rb): change both together.
 const topWalletCodeQuery = `SELECT wallets.code
 FROM wallets
 WHERE wallets.customer_id = ?
+	AND wallets.balance_currency = (SELECT plans.amount_currency FROM plans WHERE plans.id = ?)
 	AND wallets.status = 0
 	AND wallets.code <> ''
 	AND (wallets.expiration_at IS NULL OR wallets.expiration_at > ?)
@@ -29,12 +31,12 @@ WHERE wallets.customer_id = ?
 ORDER BY wallets.priority, wallets.expiration_at ASC NULLS LAST, wallets.created_at
 LIMIT 1`
 
-// FetchTopWalletCode returns the code of the first wallet of the customer that can pay for new usage of the
-// billable metric, or nil when there is none.
-func (store *ApiStore) FetchTopWalletCode(customerID string, billableMetricID string) utils.Result[*string] {
+// FetchTopWalletCode returns the code of the first wallet of the subscription's customer that can pay for new usage
+// of the billable metric, or nil when there is none.
+func (store *ApiStore) FetchTopWalletCode(sub *Subscription, billableMetricID string) utils.Result[*string] {
 	var codes []string
 
-	result := store.db.Connection.Raw(topWalletCodeQuery, customerID, time.Now().UTC(), billableMetricID).Scan(&codes)
+	result := store.db.Connection.Raw(topWalletCodeQuery, sub.CustomerID, sub.PlanID, time.Now().UTC(), billableMetricID).Scan(&codes)
 	if result.Error != nil {
 		return utils.FailedResult[*string](result.Error)
 	}

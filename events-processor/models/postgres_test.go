@@ -15,7 +15,12 @@ import (
 // setupPostgresStore runs the real queries on temporary tables, which hide the real ones. They exist only on the
 // connection that created them, hence the single connection.
 func setupPostgresStore(t *testing.T, tables ...string) (*ApiStore, func(sql string, args ...any)) {
-	db, err := database.NewConnection(database.DBConfig{Url: os.Getenv("DATABASE_URL"), MaxConns: 1})
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		t.Skip("DATABASE_URL is not set")
+	}
+
+	db, err := database.NewConnection(database.DBConfig{Url: url, MaxConns: 1})
 	require.NoError(t, err)
 	t.Cleanup(db.Close)
 
@@ -36,8 +41,10 @@ func testUUID(i int) string {
 func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 	store, exec := setupPostgresStore(t,
 		`wallets (id uuid, customer_id uuid, code varchar, status integer, expiration_at timestamp, created_at timestamp,
-			priority integer, balance_cents bigint, ongoing_balance_cents bigint, allowed_fee_types varchar[])`,
+			priority integer, balance_cents bigint, ongoing_balance_cents bigint, allowed_fee_types varchar[],
+			balance_currency varchar)`,
 		"wallet_targets (wallet_id uuid, billable_metric_id uuid)",
+		"plans (id uuid, amount_currency varchar)",
 	)
 
 	type wallet struct {
@@ -50,9 +57,12 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 		spent    bool
 		feeTypes string
 		metrics  []string
+		currency string
 	}
 	const a, b = "wallet_a", "wallet_b"
 	metric, otherMetric := testUUID(901), testUUID(902)
+	planID := testUUID(903)
+	exec("INSERT INTO plans VALUES (?, 'EUR'), (?, 'USD')", planID, testUUID(904))
 	now := time.Now().UTC()
 
 	cases := []struct {
@@ -77,6 +87,8 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 		{"first one limited to subscription fees", []wallet{{code: a, priority: 10, feeTypes: "subscription"}, {code: b, priority: 20}}, b},
 		{"subscription fees and the metric", []wallet{{code: a, priority: 10, feeTypes: "subscription", metrics: []string{metric}}, {code: b, priority: 20}}, a},
 		{"charges and another metric", []wallet{{code: a, priority: 10, feeTypes: "charge", metrics: []string{otherMetric}}, {code: b, priority: 20}}, a},
+		{"first one in another currency than the plan", []wallet{{code: a, priority: 10, currency: "USD"}, {code: b, priority: 20}}, b},
+		{"the only one is in another currency than the plan", []wallet{{code: a, currency: "USD"}}, ""},
 		{"the only one is limited to another metric", []wallet{{code: a, metrics: []string{otherMetric}}}, ""},
 	}
 
@@ -96,8 +108,12 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 			if w.empty {
 				ongoingBalance = 0
 			}
-			exec("INSERT INTO wallets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, string_to_array(?, ',')::varchar[])",
-				testUUID(walletID), testUUID(i), w.code, w.status, expirationAt, now.Add(w.created), w.priority, balance, ongoingBalance, w.feeTypes)
+			currency := "EUR"
+			if w.currency != "" {
+				currency = w.currency
+			}
+			exec("INSERT INTO wallets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, string_to_array(?, ',')::varchar[], ?)",
+				testUUID(walletID), testUUID(i), w.code, w.status, expirationAt, now.Add(w.created), w.priority, balance, ongoingBalance, w.feeTypes, currency)
 			for _, metricID := range w.metrics {
 				exec("INSERT INTO wallet_targets VALUES (?, ?)", testUUID(walletID), metricID)
 			}
@@ -106,7 +122,7 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := store.FetchTopWalletCode(testUUID(i), metric)
+			result := store.FetchTopWalletCode(&Subscription{CustomerID: testUUID(i), PlanID: planID}, metric)
 
 			require.True(t, result.Success())
 			if tc.expected == "" {

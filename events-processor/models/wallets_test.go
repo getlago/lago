@@ -23,7 +23,7 @@ func (aboutNowUTC) Match(value driver.Value) bool {
 }
 
 func TestFetchTopWalletCode(t *testing.T) {
-	customerID := "1a901a90-1a90-1a90-1a90-1a901a901a91"
+	sub := &Subscription{CustomerID: "1a901a90-1a90-1a90-1a90-1a901a901a91", PlanID: "1a901a90-1a90-1a90-1a90-1a901a901a93"}
 	billableMetricID := "1a901a90-1a90-1a90-1a90-1a901a901a92"
 	walletCode := "wallet_a"
 
@@ -41,9 +41,9 @@ func TestFetchTopWalletCode(t *testing.T) {
 			store, mock, cleanup := setupApiStore(t)
 			defer cleanup()
 
-			mock.ExpectQuery(fetchTopWalletCodeQuery).WithArgs(customerID, aboutNowUTC{}, billableMetricID).WillReturnRows(tc.rows)
+			mock.ExpectQuery(fetchTopWalletCodeQuery).WithArgs(sub.CustomerID, sub.PlanID, aboutNowUTC{}, billableMetricID).WillReturnRows(tc.rows)
 
-			result := store.FetchTopWalletCode(customerID, billableMetricID)
+			result := store.FetchTopWalletCode(sub, billableMetricID)
 
 			require.True(t, result.Success())
 			assert.Equal(t, tc.expected, result.Value())
@@ -54,9 +54,9 @@ func TestFetchTopWalletCode(t *testing.T) {
 		store, mock, cleanup := setupApiStore(t)
 		defer cleanup()
 
-		mock.ExpectQuery(fetchTopWalletCodeQuery).WithArgs(customerID, aboutNowUTC{}, billableMetricID).WillReturnError(gorm.ErrInvalidDB)
+		mock.ExpectQuery(fetchTopWalletCodeQuery).WithArgs(sub.CustomerID, sub.PlanID, aboutNowUTC{}, billableMetricID).WillReturnError(gorm.ErrInvalidDB)
 
-		result := store.FetchTopWalletCode(customerID, billableMetricID)
+		result := store.FetchTopWalletCode(sub, billableMetricID)
 
 		require.True(t, result.Failure())
 		assert.True(t, result.IsRetryable())

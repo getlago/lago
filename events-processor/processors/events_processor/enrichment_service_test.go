@@ -513,7 +513,7 @@ func TestEnrichEventTopWallet(t *testing.T) {
 				event := newEvent(tc.properties)
 				testEnv.DataStore.SetBillableMetric(newMetric(true))
 				testEnv.DataStore.SetSubscription(newSub())
-				testEnv.DataStore.SetTopWalletCode(customerID, &walletCode)
+				testEnv.DataStore.SetTopWalletCode(newSub(), newMetric(true).ID, &walletCode)
 
 				result := testEnv.EventProcessor.EnrichEvent(event)
 
@@ -530,7 +530,7 @@ func TestEnrichEventTopWallet(t *testing.T) {
 		event := newEvent(map[string]any{"user": "alice"})
 		testEnv.DataStore.SetBillableMetric(newMetric(true))
 		testEnv.DataStore.SetSubscription(newSub())
-		testEnv.DataStore.SetTopWalletCode(customerID, &walletCode)
+		testEnv.DataStore.SetTopWalletCode(newSub(), newMetric(true).ID, &walletCode)
 
 		result := testEnv.EventProcessor.EnrichEvent(event)
 
@@ -592,7 +592,7 @@ func TestEnrichEventTopWallet(t *testing.T) {
 		event := newEvent(nil)
 		testEnv.DataStore.SetBillableMetric(newMetric(true))
 		testEnv.DataStore.SetSubscription(newSub())
-		testEnv.DataStore.SetTopWalletCode(customerID, nil)
+		testEnv.DataStore.SetTopWalletCode(newSub(), newMetric(true).ID, nil)
 
 		result := testEnv.EventProcessor.EnrichEvent(event)
 
@@ -626,7 +626,7 @@ func TestEnrichEventTopWallet(t *testing.T) {
 		event := newEvent(map[string]any{"tokens": "5"})
 		testEnv.DataStore.SetBillableMetric(metric)
 		testEnv.DataStore.SetSubscription(newSub())
-		testEnv.DataStore.SetTopWalletCode(customerID, &walletCode)
+		testEnv.DataStore.SetTopWalletCode(newSub(), newMetric(true).ID, &walletCode)
 
 		result := testEnv.EventProcessor.EnrichEvent(event)
 
@@ -678,7 +678,7 @@ func TestEnrichEventTopWallet(t *testing.T) {
 		for _, code := range []string{"wallet_a", "wallet_b"} {
 			testEnv.DataStore.SetBillableMetric(newMetric(true))
 			testEnv.DataStore.SetSubscription(newSub())
-			testEnv.DataStore.SetTopWalletCode(customerID, &code)
+			testEnv.DataStore.SetTopWalletCode(newSub(), newMetric(true).ID, &code)
 
 			result := testEnv.EventProcessor.EnrichEvent(event)
 

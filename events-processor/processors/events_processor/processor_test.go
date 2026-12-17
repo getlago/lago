@@ -98,12 +98,12 @@ func (aboutNow) Match(value driver.Value) bool {
 	return ok && time.Since(at).Abs() < time.Minute
 }
 
-func (s *MockDataStore) SetTopWalletCode(customerID string, walletCode *string) {
+func (s *MockDataStore) SetTopWalletCode(sub *models.Subscription, billableMetricID string, walletCode *string) {
 	rows := sqlmock.NewRows([]string{"code"})
 	if walletCode != nil {
 		rows.AddRow(*walletCode)
 	}
-	s.mock.SQLMock.ExpectQuery(".* FROM wallets .*").WithArgs(customerID, aboutNow{}, "bm123").WillReturnRows(rows)
+	s.mock.SQLMock.ExpectQuery(".* FROM wallets .*").WithArgs(sub.CustomerID, sub.PlanID, aboutNow{}, billableMetricID).WillReturnRows(rows)
 }
 
 func (s *MockDataStore) ExpectTopWalletCodeError() {
@@ -696,10 +696,8 @@ func TestProcessEventStampsBothProducedPayloads(t *testing.T) {
 	testEnv, store, event := setupStepsTestEnv(t)
 	defer testEnv.Cleanup()
 
-	customerID := "2b902b90-2b90-2b90-2b90-2b902b902b90"
 	walletCode := "wallet_a"
-
-	store.SetBillableMetric(&models.BillableMetric{
+	metric := &models.BillableMetric{
 		ID:                       "bm123",
 		OrganizationID:           event.OrganizationID,
 		Code:                     event.Code,
@@ -708,16 +706,19 @@ func TestProcessEventStampsBothProducedPayloads(t *testing.T) {
 		HasTopPrioWalletStamping: true,
 		CreatedAt:                utils.NowNullTime(),
 		UpdatedAt:                utils.NowNullTime(),
-	})
-	store.SetSubscription(&models.Subscription{
+	}
+	sub := &models.Subscription{
 		ID:             "sub123",
 		OrganizationID: &event.OrganizationID,
-		CustomerID:     customerID,
+		CustomerID:     "2b902b90-2b90-2b90-2b90-2b902b902b90",
 		ExternalID:     event.ExternalSubscriptionID,
 		PlanID:         "plan123",
 		StartedAt:      utils.NewNullTime(time.Unix(1700000000, 0)),
-	})
-	store.SetTopWalletCode(customerID, &walletCode)
+	}
+
+	store.SetBillableMetric(metric)
+	store.SetSubscription(sub)
+	store.SetTopWalletCode(sub, metric.ID, &walletCode)
 	expectPayInAdvanceCharge(store, event)
 
 	result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})

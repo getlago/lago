@@ -111,7 +111,7 @@ func (s *EventEnrichmentService) enrichWithTopWallet(enrichedEvent *models.Enric
 	}
 
 	// A failed lookup is retried like the other enrichment lookups, so the event is not produced unstamped.
-	walletCodeResult := s.apiStore.FetchTopWalletCode(sub.CustomerID, enrichedEvent.BillableMetric.ID)
+	walletCodeResult := s.apiStore.FetchTopWalletCode(sub, enrichedEvent.BillableMetric.ID)
 	if walletCodeResult.Failure() {
 		return utils.FailedBoolResult(walletCodeResult.Error())
 	}
