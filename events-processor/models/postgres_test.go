@@ -48,16 +48,17 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 	)
 
 	type wallet struct {
-		code     any
-		priority int
-		status   int
-		expires  time.Duration
-		created  time.Duration
-		empty    bool
-		spent    bool
-		feeTypes string
-		metrics  []string
-		currency string
+		code      any
+		priority  int
+		status    int
+		expires   time.Duration
+		created   time.Duration
+		empty     bool
+		overdrawn bool
+		spent     bool
+		feeTypes  string
+		metrics   []string
+		currency  string
 	}
 	const a, b = "wallet_a", "wallet_b"
 	metric, otherMetric := testUUID(901), testUUID(902)
@@ -75,6 +76,9 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 		{"same priority: the one that expires", []wallet{{code: b}, {code: a, expires: time.Hour}}, a},
 		{"same priority: the one that expires first", []wallet{{code: b, expires: 2 * time.Hour}, {code: a, expires: time.Hour}}, a},
 		{"same priority and expiration: the oldest", []wallet{{code: b, created: -time.Hour}, {code: a, created: -2 * time.Hour}}, a},
+		{"priority before the expiration date", []wallet{{code: b, priority: 20, expires: time.Hour}, {code: a, priority: 10}}, a},
+		{"expiration date before the creation date", []wallet{{code: b, created: -2 * time.Hour}, {code: a, expires: time.Hour, created: -time.Hour}}, a},
+		{"first one overdrawn", []wallet{{code: a, priority: 10, overdrawn: true}, {code: b, priority: 20}}, b},
 		{"first one used up", []wallet{{code: a, priority: 10, empty: true}, {code: b, priority: 20}}, b},
 		{"first one spent but its ongoing balance not refreshed", []wallet{{code: a, priority: 10, spent: true}, {code: b, priority: 20}}, b},
 		{"first one expired but still active", []wallet{{code: a, priority: 10, expires: -time.Minute}, {code: b, priority: 20}}, b},
@@ -101,12 +105,15 @@ func TestFetchTopWalletCodeOnPostgres(t *testing.T) {
 			if w.expires != 0 {
 				expirationAt = now.Add(w.expires)
 			}
-			balance, ongoingBalance := 100, 100
+			balance, ongoingBalance := 1, 1
 			if w.spent {
 				balance = 0
 			}
 			if w.empty {
 				ongoingBalance = 0
+			}
+			if w.overdrawn {
+				ongoingBalance = -500
 			}
 			currency := "EUR"
 			if w.currency != "" {

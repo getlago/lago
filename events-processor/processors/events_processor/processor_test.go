@@ -355,6 +355,7 @@ func TestProcessEvent(t *testing.T) {
 
 		result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
 		assert.True(t, result.Success())
+		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
 	})
 
 	t.Run("When event source is not post process on API when expression failed to evaluate", func(t *testing.T) {
