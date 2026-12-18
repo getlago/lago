@@ -2,6 +2,7 @@ package events_processor
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -57,16 +58,16 @@ type MockDataStore struct {
 }
 
 func (s *MockDataStore) SetBillableMetric(bm *models.BillableMetric) {
-	columns := []string{"id", "organization_id", "code", "aggregation_type", "recurring", "field_name", "expression", "created_at", "updated_at", "deleted_at", "has_usage_attribution_types"}
+	columns := []string{"id", "organization_id", "code", "aggregation_type", "recurring", "field_name", "expression", "created_at", "updated_at", "deleted_at", "has_usage_attribution_types", "has_top_prio_wallet_stamping"}
 	rows := sqlmock.NewRows(columns).
-		AddRow(bm.ID, bm.OrganizationID, bm.Code, bm.AggregationType, bm.Recurring, bm.FieldName, bm.Expression, bm.CreatedAt, bm.UpdatedAt, bm.DeletedAt, bm.HasUsageAttributionTypes)
+		AddRow(bm.ID, bm.OrganizationID, bm.Code, bm.AggregationType, bm.Recurring, bm.FieldName, bm.Expression, bm.CreatedAt, bm.UpdatedAt, bm.DeletedAt, bm.HasUsageAttributionTypes, bm.HasTopPrioWalletStamping)
 	s.mock.SQLMock.ExpectQuery(".* FROM \"billable_metrics\".*").WillReturnRows(rows)
 }
 
 func (s *MockDataStore) SetSubscription(sub *models.Subscription) {
-	columns := []string{"id", "external_id", "plan_id", "created_at", "updated_at", "terminated_at"}
+	columns := []string{"id", "customer_id", "external_id", "plan_id", "created_at", "updated_at", "terminated_at"}
 	rows := sqlmock.NewRows(columns).
-		AddRow(sub.ID, sub.ExternalID, sub.PlanID, sub.CreatedAt, sub.UpdatedAt, sub.TerminatedAt)
+		AddRow(sub.ID, sub.CustomerID, sub.ExternalID, sub.PlanID, sub.CreatedAt, sub.UpdatedAt, sub.TerminatedAt)
 	s.mock.SQLMock.ExpectQuery(".* FROM \"subscriptions\".*").WillReturnRows(rows)
 }
 
@@ -88,6 +89,25 @@ func (s *MockDataStore) SetUsageAttributionTypes(types ...*models.UsageAttributi
 		rows.AddRow(uat.Code, uat.AttributionKeys)
 	}
 	s.mock.SQLMock.ExpectQuery(".* FROM \"usage_attribution_types\".*").WillReturnRows(rows)
+}
+
+type aboutNow struct{}
+
+func (aboutNow) Match(value driver.Value) bool {
+	at, ok := value.(time.Time)
+	return ok && time.Since(at).Abs() < time.Minute
+}
+
+func (s *MockDataStore) SetTopWalletCode(sub *models.Subscription, billableMetricID string, walletCode *string) {
+	rows := sqlmock.NewRows([]string{"code"})
+	if walletCode != nil {
+		rows.AddRow(*walletCode)
+	}
+	s.mock.SQLMock.ExpectQuery(".* FROM wallets .*").WithArgs(sub.CustomerID, sub.PlanID, aboutNow{}, billableMetricID).WillReturnRows(rows)
+}
+
+func (s *MockDataStore) ExpectTopWalletCodeError() {
+	s.mock.SQLMock.ExpectQuery(".* FROM wallets .*").WillReturnError(gorm.ErrInvalidDB)
 }
 
 func (s *MockDataStore) ExpectUsageAttributionTypesError() {
@@ -335,6 +355,7 @@ func TestProcessEvent(t *testing.T) {
 
 		result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
 		assert.True(t, result.Success())
+		assert.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
 	})
 
 	t.Run("When event source is not post process on API when expression failed to evaluate", func(t *testing.T) {
@@ -670,6 +691,54 @@ func TestProcessEventSteps(t *testing.T) {
 		assert.Equal(t, 2, testEnv.Producers.inAdvanceProducer.ExecutionCount)
 		assert.Equal(t, 2, testEnv.FlagStore.ExecutionCount)
 	})
+}
+
+func TestProcessEventStampsBothProducedPayloads(t *testing.T) {
+	testEnv, store, event := setupStepsTestEnv(t)
+	defer testEnv.Cleanup()
+
+	walletCode := "wallet_a"
+	metric := &models.BillableMetric{
+		ID:                       "bm123",
+		OrganizationID:           event.OrganizationID,
+		Code:                     event.Code,
+		AggregationType:          models.AggregationTypeSum,
+		FieldName:                "api_requests",
+		HasTopPrioWalletStamping: true,
+		CreatedAt:                utils.NowNullTime(),
+		UpdatedAt:                utils.NowNullTime(),
+	}
+	sub := &models.Subscription{
+		ID:             "sub123",
+		OrganizationID: &event.OrganizationID,
+		CustomerID:     "2b902b90-2b90-2b90-2b90-2b902b902b90",
+		ExternalID:     event.ExternalSubscriptionID,
+		PlanID:         "plan123",
+		StartedAt:      utils.NewNullTime(time.Unix(1700000000, 0)),
+	}
+
+	store.SetBillableMetric(metric)
+	store.SetSubscription(sub)
+	store.SetTopWalletCode(sub, metric.ID, &walletCode)
+	expectPayInAdvanceCharge(store, event)
+
+	result := testEnv.EventProcessor.processEvent(context.Background(), &event, &pipeline.Progress{})
+
+	require.True(t, result.Success())
+	require.Equal(t, 1, testEnv.Producers.enrichedProducer.ExecutionCount)
+	require.Equal(t, 1, testEnv.Producers.inAdvanceProducer.ExecutionCount)
+
+	for name, payload := range map[string][]byte{
+		"enriched":           testEnv.Producers.enrichedProducer.Value,
+		"charged in advance": testEnv.Producers.inAdvanceProducer.Value,
+	} {
+		var produced struct {
+			Properties map[string]any `json:"properties"`
+		}
+		require.NoError(t, json.Unmarshal(payload, &produced), name)
+		assert.Equal(t, "wallet_a", produced.Properties["target_wallet_code"], name)
+		assert.Equal(t, "12.0", produced.Properties["api_requests"], name)
+	}
 }
 
 func TestProcessEventsWhenTheEnrichedEventIsNotProduced(t *testing.T) {
