@@ -87,7 +87,7 @@ func parseTimestampString(timestamp string) (parsedTimestamp, error) {
 	if timeError == nil {
 		return parsedTimestamp{
 			isTime:     true,
-			timeValue:  timeValue,
+			timeValue:  timeValue.UTC(),
 			floatValue: float64(timeValue.UnixMilli()) / 1e3,
 		}, nil
 	}
