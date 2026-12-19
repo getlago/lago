@@ -37,7 +37,7 @@ services:
       - "traefik.http.services.traefik.loadbalancer.server.port=8080"
 
   db:
-    image: "ghcr.io/getlago/postgres-partman:20261215-r3660@sha256:fff5006d763d2a2b36cf8187738a50e3644a607c005af860f8665fb31a740944"
+    image: "ghcr.io/getlago/postgres-partman:20261219-r3899@sha256:b543f643a7cdb136121ba91f1a914e33c39dcb806f1c6398a6adabef5a668eb5"
     container_name: lago_db_dev
     restart: unless-stopped
     command: -c config_file=/etc/postgresql.conf
