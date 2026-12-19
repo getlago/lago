@@ -3,8 +3,8 @@ module lago-connectors
 go 1.27.4
 
 require (
-	github.com/redpanda-data/benthos/v4 v4.85.0
-	github.com/redpanda-data/connect/v4 v4.121.0
+	github.com/redpanda-data/benthos/v4 v4.86.0
+	github.com/redpanda-data/connect/v4 v4.124.0
 )
 
 require (
@@ -30,7 +30,7 @@ require (
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/trace v1.31.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.62.0 // indirect
 	github.com/IBM/sarama v1.61.1 // indirect
-	github.com/Jeffail/checkpoint v1.1.0 // indirect
+	github.com/Jeffail/checkpoint v1.1.1 // indirect
 	github.com/Jeffail/gabs/v2 v2.7.0 // indirect
 	github.com/Jeffail/grok v1.1.0 // indirect
 	github.com/Jeffail/shutdown v1.1.0 // indirect
