@@ -53,6 +53,14 @@ func TestToTime(t *testing.T) {
 				parsedValue: valueFloat,
 			},
 			{
+				timestamp:   "2025-03-03T15:03:29+02:00",
+				parsedValue: valueInt,
+			},
+			{
+				timestamp:   "2025-03-03T08:03:29.344-05:00",
+				parsedValue: valueFloat,
+			},
+			{
 				timestamp:   float64(1700000000.123),
 				parsedValue: time.UnixMilli(1700000000123).UTC(),
 			},
@@ -82,6 +90,7 @@ func TestToTime(t *testing.T) {
 			result := ToTime(test.timestamp)
 			assert.True(t, result.Success())
 			assert.Equal(t, test.parsedValue, result.Value())
+			assert.Equal(t, time.UTC, result.Value().Location())
 		}
 	})
 
