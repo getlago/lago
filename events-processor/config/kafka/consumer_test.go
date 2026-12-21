@@ -267,3 +267,111 @@ func TestPartitionConsumer(t *testing.T) {
 		assert.True(t, env.client.isPaused())
 	})
 }
+
+// scriptedPollClient returns each batch once and stops if the script is exhausted.
+type scriptedPollClient struct {
+	fetches    []kgo.Fetches
+	polls      int
+	rebalances int
+}
+
+func (c *scriptedPollClient) PollRecords(_ context.Context, _ int) kgo.Fetches {
+	i := c.polls
+	c.polls++
+	if i >= len(c.fetches) {
+		return clientClosedFetches()
+	}
+	return c.fetches[i]
+}
+
+func (c *scriptedPollClient) AllowRebalance() { c.rebalances++ }
+func (*scriptedPollClient) Close()            {}
+
+func clientClosedFetches() kgo.Fetches {
+	return kgo.Fetches{{Topics: []kgo.FetchTopic{{Partitions: []kgo.FetchPartition{{Err: kgo.ErrClientClosed}}}}}}
+}
+
+// The issue's error: a transient fetch error while franz-go's own group
+// management is already retrying.
+var transientFetchError = errors.New(
+	"unable to join group session: unable to dial: dial tcp: lookup redpanda: no such host",
+)
+
+func fetchesWithError(err error, records ...*kgo.Record) kgo.Fetches {
+	return kgo.Fetches{
+		{Topics: []kgo.FetchTopic{
+			{
+				Topic: "events_raw",
+				Partitions: []kgo.FetchPartition{
+					{Partition: 0, Err: err},
+					{Partition: 1, Records: records},
+				},
+			},
+		}},
+	}
+}
+
+func setupConsumerGroup(client pollClient) *ConsumerGroup {
+	return &ConsumerGroup{
+		consumers: map[TopicPartition]*PartitionConsumer{},
+		client:    client,
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		newBatch: func(records []*kgo.Record) RecordBatch {
+			return &fakeBatch{records: records}
+		},
+	}
+}
+
+func TestConsumerGroupPollRecords(t *testing.T) {
+	t.Run("dispatches records from a healthy partition despite another partition's fetch error", func(t *testing.T) {
+		want := &kgo.Record{Topic: "events_raw", Partition: 1, Offset: 42}
+		client := &scriptedPollClient{fetches: []kgo.Fetches{fetchesWithError(transientFetchError, want)}}
+		cg := setupConsumerGroup(client)
+		pc := newPartitionConsumer(&fakeClient{}, cg.logger, want.Topic, want.Partition, cg.newBatch)
+		cg.consumers[TopicPartition{topic: want.Topic, partition: want.Partition}] = pc
+
+		require.True(t, cg.pollRecords(t.Context()))
+		assert.Equal(t, [][]*kgo.Record{{want}}, pc.queue)
+		assert.Equal(t, 1, client.rebalances)
+	})
+
+	t.Run("keeps polling after a transient fetch error until a context error", func(t *testing.T) {
+		client := &scriptedPollClient{fetches: []kgo.Fetches{
+			fetchesWithError(transientFetchError),
+			fetchesWithError(transientFetchError),
+			fetchesWithError(context.Canceled),
+		}}
+		cg := setupConsumerGroup(client)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		cg.poll(ctx)
+		assert.Equal(t, 3, client.polls)
+		assert.Equal(t, 2, client.rebalances)
+		assert.NoError(t, ctx.Err(), "the poll loop should stop on the scripted fetch, not on the test timeout")
+	})
+
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run("stops without dispatching on "+err.Error(), func(t *testing.T) {
+			want := &kgo.Record{Topic: "events_raw", Partition: 1, Offset: 42}
+			client := &scriptedPollClient{fetches: []kgo.Fetches{fetchesWithError(err, want)}}
+			cg := setupConsumerGroup(client)
+			pc := newPartitionConsumer(&fakeClient{}, cg.logger, want.Topic, want.Partition, cg.newBatch)
+			cg.consumers[TopicPartition{topic: want.Topic, partition: want.Partition}] = pc
+
+			assert.False(t, cg.pollRecords(t.Context()))
+			assert.Empty(t, pc.queue)
+			assert.Zero(t, client.rebalances)
+		})
+	}
+
+	t.Run("stops when the client is closed", func(t *testing.T) {
+		fetches := clientClosedFetches()
+		require.True(t, fetches.IsClientClosed())
+		client := &scriptedPollClient{fetches: []kgo.Fetches{fetches}}
+		cg := setupConsumerGroup(client)
+
+		assert.False(t, cg.pollRecords(t.Context()))
+		assert.Zero(t, client.rebalances)
+	})
+}
