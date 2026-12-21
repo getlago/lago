@@ -60,7 +60,7 @@ Help me design and implement a billing integration. Ask before live access.
 | --- | --- |
 | Build billing into your application | [REST API and SDKs](https://getlago.com/developers) |
 | Inspect billing, run diagnostics, or write scripts | [Lago CLI](https://github.com/getlago/lago-cli) |
-| Give an assistant tools for live billing data and supported operations | [Lago MCP server](https://github.com/getlago/lago-agent-toolkit) |
+| Give an assistant tools for live billing data and supported operations | [Lago MCP server](https://getlago.com/docs/guide/ai-agents/mcp-server) |
 | Give your agent current billing and API context | [Documentation index](https://getlago.com/llms.txt) or [documentation MCP](https://getlago.com/docs/mcp) |
 
 These interfaces work independently. Application code uses an SDK or the REST API; no Lago plugin is required. Confirm the target organization and environment, keep API keys out of prompts and source control, and review financial changes before execution.
@@ -158,11 +158,13 @@ Agentic-first means Lago's billing model is available as structured, inspectable
 |---|---|---|
 | **[REST API and OpenAPI](https://github.com/getlago/lago-openapi)** | Program every core billing workflow and generate typed clients or tools from the schema | Open source |
 | **[Lago CLI](https://github.com/getlago/lago-cli)** | Run billing commands, inspect structured output, and automate terminal workflows | Open source, MIT |
-| **[Lago MCP server](https://github.com/getlago/lago-agent-toolkit)** | Give an MCP-compatible agent tools to read and write invoices, usage, customers, payments, credit notes, coupons, and other Lago primitives | Open source, MIT |
+| **[Lago MCP server](https://getlago.com/docs/guide/ai-agents/mcp-server)** | Give an MCP-compatible agent tools to read and write invoices, usage, customers, payments, credit notes, coupons, and other Lago primitives | Hosted on Lago Cloud; [open source](https://github.com/getlago/lago-agent-toolkit), MIT, for self-hosted |
 | **[Lago Agent SDK for Python](https://github.com/getlago/lago-agent-sdk-python)** | Wrap supported LLM clients, normalize usage, and send token or model-cost events without blocking the LLM call | Open source, MIT |
 | **[Lago Agent SDK for JavaScript and TypeScript](https://github.com/getlago/lago-agent-sdk-js)** | Instrument OpenAI, Anthropic, Mistral, Gemini, and AWS Bedrock clients with under 5 ms p99 wrapper overhead | Open source, MIT |
 | **[Finance Assistant](https://getlago.com/platform/ai)** | Ask read-only questions about billing, usage, and revenue in plain language | Available |
 | **[Billing Assistant](https://getlago.com/docs/guide/ai-agents/billing-assistant)** | Query billing data and run operations in natural language, with confirmation for important or destructive actions | Premium, available upon request |
+
+Lago Cloud customers connect to the hosted MCP server with nothing to install: `https://mcp.getlago.com/mcp` (US) or `https://mcp.eu.getlago.com/mcp` (EU), authenticated with a Lago API key. Self-hosted instances run the Docker image `ghcr.io/getlago/mcp-server` instead.
 
 The MCP server exposes read and write tools and inherits the permissions of its Lago API key. Treat agent credentials as privileged, control who can access the agent, review tool calls, and keep human confirmation around sensitive billing changes.
 
@@ -207,7 +209,7 @@ Sources for company context: [Mistral AI](https://observer.com/2026/07/arthur-me
 
 ## Deployment options
 
-Lago Cloud and self-hosted Lago differ in deployment, not features. Your code uses the same API and SDKs either way; only the base URL changes.
+Your code uses the same API and SDKs on Lago Cloud and self-hosted Lago; only the base URL changes. Some Premium add-ons are available on request only: [Governance](https://getlago.com/docs/guide/governance/overview), [Agent Storefront](https://getlago.com/docs/guide/ai-agents/agent-storefront), and [Real-time usage](https://getlago.com/docs/guide/events/real-time-usage), which is offered on Lago Cloud.
 
 ### 1. Lago Cloud (recommended)
 
@@ -217,11 +219,14 @@ With [Lago Cloud](https://getlago.com/docs/guide/lago-cloud), there is nothing t
 
 Run the open-source platform from this repository (AGPLv3) in your cloud or on your own infrastructure when you need to inspect, extend, and operate billing yourself. Start with [Deploy Lago](#deploy-lago) below and the [self-hosted deployment guide](https://getlago.com/docs/guide/lago-self-hosted/docker#configuration).
 
+On Kubernetes, use [Helm chart 2.0](https://getlago.com/docs/guide/lago-self-hosted/kubernetes), an umbrella chart with a separate Deployment per queue so each component scales on its own. It is a new install, not an upgrade from 1.x: install 2.0 as a separate release against the same PostgreSQL and Redis, then move traffic over. To stay on 1.x, pin `--version 1.28.0`.
+
 ### Also available
 
 | Option | Best for | Access |
 |---|---|---|
-| **Agent tooling** | Teams that want to meter LLM usage or expose billing primitives to agents | Separate open-source Agent SDK and MCP repositories, MIT |
+| **Agent tooling** | Teams that want to meter LLM usage or expose billing primitives to agents | Separate open-source Agent SDK and MCP repositories, MIT; hosted MCP server on Lago Cloud |
+| **[Contracts](https://getlago.com/docs/v2/guide/introduction/contracts-vs-subscriptions)** | Teams whose prices change often or are negotiated per customer: a Contract holds a customer's negotiated prices without changing the plan, and price changes are new rates with effective dates | API v2, in beta |
 | **Premium capabilities** | Teams that need selected assistants, enterprise integrations, governance, or embedded use cases | Availability varies by feature; [talk to us](https://getlago.com/pricing) |
 
 ## Deploy Lago
