@@ -10,8 +10,8 @@
 # reproducible. Renovate (getlago/lago-packages renovate/lago-bases) moves tag
 # and digest together when a newer base is published; the base refresh
 # rebuilds deployed tags with a newer RUNTIME_IMAGE in between.
-ARG BUILD_IMAGE=ghcr.io/getlago/events-processor-build:20261215-r3637@sha256:a2f430f0c1f8e8444bc57471fb808a1e9a7e4b0f3fae63ce1a175a3f52dc7fdd
-ARG RUNTIME_IMAGE=ghcr.io/getlago/events-processor-base:20261214-r3576@sha256:0ff687397b8dfee083b3b55da4cacf6cb66d72ad52007886e99eb88d05919cb1
+ARG BUILD_IMAGE=ghcr.io/getlago/events-processor-build:20261231-r4584@sha256:02667628681eebc06c5a3e05856fb562aa73c7a863ec0b7333e885a8deb20bf7
+ARG RUNTIME_IMAGE=ghcr.io/getlago/events-processor-base:20261231-r4583@sha256:6ea94bac8479232079dc89441d683fdbd375649356665dfbb543c895bbd5e8d4
 
 # lago-expression builds libexpression_go.so, the cdylib that the
 # expression-go cgo binding links against (`#cgo LDFLAGS:
